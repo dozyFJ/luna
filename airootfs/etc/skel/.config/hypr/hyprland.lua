@@ -95,9 +95,7 @@ hl.config({
     misc = {
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
-        force_default_wallpaper = 0,
-        vfr = true,                      -- no redraws while nothing moves
-        background_color = c.background,
+        force_default_wallpaper = 0,        background_color = c.background,
     },
 
     input = {
