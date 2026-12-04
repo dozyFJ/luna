@@ -1,0 +1,29 @@
+# LUNA · keep the desktop snappy, push heavy background work down
+{"name": "Hyprland", "type": "LUNA_Compositor"}
+{"name": "pipewire", "type": "LUNA_Compositor"}
+{"name": "wireplumber", "type": "LUNA_Interactive"}
+{"name": "pipewire-pulse", "type": "LUNA_Interactive"}
+
+{"name": "firefox", "type": "LUNA_Interactive"}
+{"name": "kitty", "type": "LUNA_Interactive"}
+{"name": "thunar", "type": "LUNA_Interactive"}
+{"name": "fuzzel", "type": "LUNA_Interactive"}
+
+{"name": "waybar", "type": "LUNA_Shell"}
+{"name": "nwg-dock-hyprland", "type": "LUNA_Shell"}
+{"name": "nwg-drawer", "type": "LUNA_Shell"}
+{"name": "mako", "type": "LUNA_Shell"}
+
+{"name": "makepkg", "type": "LUNA_Background"}
+{"name": "cc1", "type": "LUNA_Background"}
+{"name": "cc1plus", "type": "LUNA_Background"}
+{"name": "rustc", "type": "LUNA_Background"}
+{"name": "cargo", "type": "LUNA_Background"}
+{"name": "ld", "type": "LUNA_Background"}
+{"name": "mksquashfs", "type": "LUNA_Background"}
+{"name": "xz", "type": "LUNA_Background"}
+{"name": "zstd", "type": "LUNA_Background"}
+{"name": "reflector", "type": "LUNA_Background"}
+{"name": "updatedb", "type": "LUNA_Background"}
+{"name": "man-db", "type": "LUNA_Background"}
+{"name": "mandb", "type": "LUNA_Background"}

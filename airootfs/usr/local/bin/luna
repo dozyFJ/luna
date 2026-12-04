@@ -11,6 +11,7 @@
 #   luna theme pick             theme picker with previews (fuzzel)
 #   luna theme-daemon           background loop used by Hyprland (auto mode)
 #   luna welcome                one-time welcome notification
+#   luna perf on|off|toggle     fast mode: no blur / shadows, shorter animations
 set -uo pipefail
 
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -544,11 +545,38 @@ Alt + F4 — закрыть окно
 Alt + ← / → или мышь к краю — рабочие столы
 Ctrl + Alt + стрелки — двигать плитки
 Alt + T — день / ночь
-Ctrl + Alt + T или ПКМ по ☀/🌙 — темы" 2>/dev/null
+Ctrl + Alt + T или ПКМ по ☀/🌙 — темы
+Ctrl + Alt + P — быстрый / красивый режим" 2>/dev/null
     touch "$flag"
 }
 
+# ── performance mode: no blur / shadows, shorter animations ──
+# $STATE/perf holds "on" or "off"; hyprland.lua reads it
+perf() {
+    local f="$STATE/perf" cur; mkdir -p "$STATE"
+    cur=$(cat "$f" 2>/dev/null)
+    case ${1:-status} in
+        init)   # first login: lite mode in a VM / software rendering, full elsewhere
+            [ -n "$cur" ] && return 0
+            if systemd-detect-virt -q 2>/dev/null; then echo on > "$f"; else echo off > "$f"; fi
+            return 0 ;;
+        on|off) echo "$1" > "$f" ;;
+        toggle) [ "$cur" = on ] && echo off > "$f" || echo on > "$f" ;;
+        status) echo "perf: ${cur:-off}"; return 0 ;;
+        *) echo "usage: luna perf on|off|toggle|status" >&2; return 1 ;;
+    esac
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        hyprctl reload >/dev/null
+        if [ "$(cat "$f")" = on ]; then
+            notify-send -a LUNA -t 2500 "⚡ Быстрый режим" "Без размытия и теней, анимации короче"
+        else
+            notify-send -a LUNA -t 2500 "✨ Полный режим" "Размытие, тени, плавные анимации"
+        fi
+    fi
+}
+
 case ${1:-} in
+    perf) shift; perf "$@" ;;
     theme) shift; theme_cmd "$@" ;;
     theme-daemon) daemon ;;
     dock) dock ;;

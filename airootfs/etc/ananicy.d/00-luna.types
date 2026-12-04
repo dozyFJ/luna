@@ -1,0 +1,4 @@
+{"type": "LUNA_Compositor", "nice": -10, "latency_nice": -10}
+{"type": "LUNA_Interactive", "nice": -3, "latency_nice": -5}
+{"type": "LUNA_Shell", "nice": -2}
+{"type": "LUNA_Background", "nice": 12, "latency_nice": 10, "ioclass": "idle"}

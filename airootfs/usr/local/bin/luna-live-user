@@ -1,6 +1,9 @@
 #!/bin/bash
 # Create the LUNA live-session user on first boot of the ISO.
 set -e
+# faster pacman: parallel downloads
+sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
+
 id luna >/dev/null 2>&1 && exit 0
 
 groups=()

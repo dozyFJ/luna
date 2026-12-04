@@ -1,6 +1,7 @@
 adw-gtk-theme
 alsa-utils
 amd-ucode
+ananicy-cpp
 arch-install-scripts
 archinstall
 awww
@@ -10,10 +11,7 @@ bcachefs-tools
 bind
 bolt
 brightnessctl
-brltty
 btrfs-progs
-clonezilla
-cloud-init
 cryptsetup
 darkhttpd
 dconf
@@ -27,7 +25,6 @@ dosfstools
 e2fsprogs
 edk2-shell
 efibootmgr
-espeakup
 ethtool
 exfatprogs
 f2fs-tools
@@ -48,7 +45,6 @@ grub
 gsettings-desktop-schemas
 hdparm
 htop
-hyperv
 hypridle
 hyprland
 hyprlock
@@ -70,10 +66,9 @@ libfido2
 libnotify
 librsvg
 libusb-compat
-linux
 linux-firmware
 linux-firmware-marvell
-livecd-sounds
+linux-zen
 lsscsi
 lvm2
 lynx
@@ -89,7 +84,6 @@ mkinitcpio
 mkinitcpio-archiso
 mkinitcpio-nfs-utils
 mmc-utils
-modemmanager
 mtools
 nano
 nbd
@@ -104,7 +98,6 @@ nvme-cli
 nwg-dock-hyprland
 nwg-drawer
 open-iscsi
-open-vm-tools
 openconnect
 openpgp-card-tools
 openssh
@@ -117,10 +110,10 @@ pavucontrol
 pcsclite
 pipewire
 pipewire-pulse
+power-profiles-daemon
 ppp
 pptpclient
 pv
-qemu-guest-agent
 qt5-wayland
 qt6-wayland
 refind
@@ -149,11 +142,9 @@ ttf-jetbrains-mono
 ttf-nerd-fonts-symbols
 ttf-roboto
 udftools
-usb_modeswitch
 usbmuxd
 usbutils
 vim
-virtualbox-guest-utils-nox
 vpnc
 vulkan-swrast
 waybar
@@ -162,11 +153,11 @@ wireless_tools
 wireplumber
 wl-clipboard
 wpa_supplicant
-wvdial
 xdg-desktop-portal-gtk
 xdg-desktop-portal-hyprland
 xdg-user-dirs
 xdg-utils
 xfsprogs
 xl2tpd
+zram-generator
 zsh

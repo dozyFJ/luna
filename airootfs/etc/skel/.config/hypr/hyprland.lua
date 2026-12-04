@@ -12,7 +12,15 @@ if not ok then
           background = "rgb(0F1416)", shadow = "rgba(00000066)" }
 end
 
-local terminal = "kitty"
+-- fast mode (`luna perf on`): no blur / shadows, shorter animations
+local function readline(p)
+    local f = io.open(p, "r"); if not f then return nil end
+    local s = f:read("l"); f:close(); return s
+end
+local lite = readline(home .. "/.config/luna/perf") == "on"
+local k = lite and 0.6 or 1          -- animation time factor
+
+local terminal = "kitty -1"          -- single instance: new windows open instantly
 local launcher = "fuzzel"
 local files    = "thunar"
 local browser  = "firefox"
@@ -60,10 +68,10 @@ hl.config({
         rounding = 16,
         rounding_power = 2,
         active_opacity = 1.0,
-        inactive_opacity = 0.97,
+        inactive_opacity = lite and 1.0 or 0.97,
 
         blur = {
-            enabled = true,
+            enabled = not lite,
             size = 6,
             passes = 2,          -- light: cheap on weak GPUs
             new_optimizations = true,
@@ -71,7 +79,7 @@ hl.config({
         },
 
         shadow = {
-            enabled = true,
+            enabled = not lite,
             range = 14,
             render_power = 3,
             color = c.shadow,
@@ -88,6 +96,7 @@ hl.config({
         disable_hyprland_logo = true,
         disable_splash_rendering = true,
         force_default_wallpaper = 0,
+        vfr = true,                      -- no redraws while nothing moves
         background_color = c.background,
     },
 
@@ -106,15 +115,15 @@ hl.curve("emphasizedDecel", { type = "bezier", points = { {0.05, 0.7}, {0.1, 1.0
 hl.curve("emphasizedAccel", { type = "bezier", points = { {0.3, 0.0},  {0.8, 0.15} } })
 hl.curve("standard",        { type = "bezier", points = { {0.2, 0.0},  {0.0, 1.0}  } })
 
-hl.animation({ leaf = "global",      enabled = true, speed = 3,   bezier = "standard" })
-hl.animation({ leaf = "windowsIn",   enabled = true, speed = 2.5, bezier = "emphasizedDecel", style = "popin 90%" })
-hl.animation({ leaf = "windowsOut",  enabled = true, speed = 1.5, bezier = "emphasizedAccel", style = "popin 90%" })
-hl.animation({ leaf = "windowsMove", enabled = true, speed = 2.5, bezier = "emphasized" })
-hl.animation({ leaf = "fade",        enabled = true, speed = 1.5, bezier = "standard" })
-hl.animation({ leaf = "layersIn",    enabled = true, speed = 2.0, bezier = "emphasizedDecel", style = "popin 95%" })
-hl.animation({ leaf = "layersOut",   enabled = true, speed = 1.2, bezier = "emphasizedAccel", style = "popin 95%" })
-hl.animation({ leaf = "workspaces",  enabled = true, speed = 2.5, bezier = "emphasized",      style = "slide" })
-hl.animation({ leaf = "border",      enabled = true, speed = 2.0, bezier = "standard" })
+hl.animation({ leaf = "global",      enabled = true, speed = 3 * k,   bezier = "standard" })
+hl.animation({ leaf = "windowsIn",   enabled = true, speed = 2.5 * k, bezier = "emphasizedDecel", style = "popin 90%" })
+hl.animation({ leaf = "windowsOut",  enabled = true, speed = 1.5 * k, bezier = "emphasizedAccel", style = "popin 90%" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 2.5 * k, bezier = "emphasized" })
+hl.animation({ leaf = "fade",        enabled = true, speed = 1.5 * k, bezier = "standard" })
+hl.animation({ leaf = "layersIn",    enabled = true, speed = 2.0 * k, bezier = "emphasizedDecel", style = "popin 95%" })
+hl.animation({ leaf = "layersOut",   enabled = true, speed = 1.2 * k, bezier = "emphasizedAccel", style = "popin 95%" })
+hl.animation({ leaf = "workspaces",  enabled = true, speed = 2.5 * k, bezier = "emphasized",      style = "slide" })
+hl.animation({ leaf = "border",      enabled = true, speed = 2.0 * k, bezier = "standard" })
 
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 
@@ -204,6 +213,7 @@ end
 key("CTRL + ALT + S", hl.dsp.layout("togglesplit"))   -- rotate split ─ / │
 key("CTRL + ALT + V", hl.dsp.window.float({ action = "toggle" }))
 key("CTRL + ALT + T", hl.dsp.exec_cmd("luna theme pick"))      -- theme picker
+key("CTRL + ALT + P", hl.dsp.exec_cmd("luna perf toggle"))     -- fast / pretty mode
 key(mod .. " + SHIFT + T", hl.dsp.exec_cmd("luna theme pick"))
 
 -- mouse: drag tile to re-order / snap, right-drag to resize
