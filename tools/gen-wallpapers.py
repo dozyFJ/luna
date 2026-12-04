@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Generate LUNA day/night ocean wallpapers in the Material 3 ocean palette.
 
 Usage: gen-wallpapers.py OUT_DIR [WIDTH HEIGHT]
@@ -119,7 +119,7 @@ def day():
         [(0, "#8FD3EA"), (0.55, "#CDEFF9"), (1, "#F2FBFD")],
         [(0, "#9FDDF0"), (0.35, "#4FB3CC"), (1, "#006780")],
     )
-    sx, sy = W * 0.68, H * HORIZON * 0.62
+    sx, sy = W * 0.77, H * HORIZON * 0.62
     img = glow(img, sx, sy, H * 0.45, "#FFF8E8", 0.55)
     img = glow(img, sx, sy, H * 0.12, "#FFFFFF", 0.8)
     img = disc(img, sx, sy, H * 0.055, "#FFFDF6", 2.5)
@@ -129,7 +129,7 @@ def day():
         (HORIZON + 0.22, 16, 1.6, 3.1, "#1E8FAA", 0.6),
         (HORIZON + 0.34, 22, 1.2, 0.8, "#006780", 0.7),
     ])
-    img = sparkles(img, 900, HORIZON + 0.01, 0.98, "#FFFFFF", path_x=sx, path_w=W * 0.06)
+    img = sparkles(img, 900, HORIZON + 0.01, 0.98, "#FFFFFF", path_x=sx, path_w=W * 0.05)
     img = sparkles(img, 350, HORIZON + 0.01, 0.98, "#E6F7FC", size=(4, 18))
     return img
 
@@ -140,7 +140,7 @@ def night():
         [(0, "#0D3340"), (0.4, "#08222C"), (1, "#03090C")],
     )
     img = stars(img, 700)
-    mx, my = W * 0.68, H * HORIZON * 0.42
+    mx, my = W * 0.77, H * HORIZON * 0.42
     img = glow(img, mx, my, H * 0.5, "#1C5566", 0.45)
     img = glow(img, mx, my, H * 0.13, "#84D2E8", 0.35)
     img = crescent(img, mx, my, H * 0.06, H * 0.026, -H * 0.014, "#DEF4FF")
@@ -155,6 +155,51 @@ def night():
     return img
 
 
+FONT_DIR = Path("/usr/share/fonts/TTF")
+
+
+def spaced_width(draw, text, font, spacing):
+    return sum(draw.textlength(ch, font=font) for ch in text) + spacing * (len(text) - 1)
+
+
+def draw_spaced(draw, cx, y, text, font, spacing, fill):
+    x = cx - spaced_width(draw, text, font, spacing) / 2
+    for ch in text:
+        draw.text((x, y), ch, font=font, fill=fill)
+        x += draw.textlength(ch, font=font) + spacing
+
+
+def title(img, main_col, sub_col, shadow_col):
+    """Centered 'Luna' with 'Linux' underneath, in the sky above the horizon."""
+    from PIL import ImageDraw, ImageFont
+    big = ImageFont.truetype(str(FONT_DIR / "Roboto-Light.ttf"), int(H * 0.15))
+    small = ImageFont.truetype(str(FONT_DIR / "Roboto-Regular.ttf"), int(H * 0.032))
+    cy = H * HORIZON * 0.5
+    big_h = big.getbbox("Luna")[3]
+    y_main = cy - big_h * 0.62
+    y_sub = cy + big_h * 0.42
+
+    base = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8)).convert("RGBA")
+    # soft shadow for legibility
+    sh = Image.new("RGBA", (W, H), shadow_col + (0,))
+    d = ImageDraw.Draw(sh)
+    draw_spaced(d, W / 2, y_main + H * 0.004, "Luna", big, H * 0.004, shadow_col + (90,))
+    draw_spaced(d, W / 2, y_sub + H * 0.002, "LINUX", small, H * 0.022, shadow_col + (90,))
+    sh = sh.filter(ImageFilter.GaussianBlur(H * 0.006))
+    base = Image.alpha_composite(base, sh)
+
+    txt = Image.new("RGBA", (W, H), main_col + (0,))
+    d = ImageDraw.Draw(txt)
+    draw_spaced(d, W / 2, y_main, "Luna", big, H * 0.004, main_col + (255,))
+    draw_spaced(d, W / 2, y_sub, "LINUX", small, H * 0.022, sub_col + (235,))
+    base = Image.alpha_composite(base, txt).convert("RGB")
+    return np.asarray(base).astype(np.float32)
+
+
+def rgb(h):
+    return tuple(int(v) for v in hexrgb(h))
+
+
 def save(img, name):
     im = Image.fromarray(np.clip(img, 0, 255).astype(np.uint8))
     # gentle film grain to avoid gradient banding
@@ -167,5 +212,5 @@ def save(img, name):
 
 
 if __name__ == "__main__":
-    save(day(), "luna-day")
-    save(night(), "luna-night")
+    save(title(day(), rgb("#00536A"), rgb("#1E6F86"), rgb("#FFFFFF")), "luna-day")
+    save(title(night(), rgb("#E6F7FD"), rgb("#84D2E8"), rgb("#000000")), "luna-night")
