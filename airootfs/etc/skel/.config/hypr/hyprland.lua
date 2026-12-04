@@ -25,9 +25,8 @@ local launcher = "fuzzel"
 local files    = "thunar"
 local browser  = "firefox"
 
--- reserved bottom = bar height 52 + margin 10: Waybar and the dock overlap there
--- (neither takes an exclusive zone, so the dock sits inside the bar)
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1, reserved = { bottom = 62 } })
+-- the taskbar (Waybar) reserves its own 48 px at the bottom
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
@@ -43,7 +42,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hyprsunset")
     hl.exec_cmd("hypridle")
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
-    hl.exec_cmd("luna dock")
+    hl.exec_cmd("luna taskwatch")
     hl.exec_cmd("luna drawer-daemon")
     hl.exec_cmd("luna theme-daemon")
     hl.exec_cmd("luna edges")

@@ -1,85 +1,84 @@
-/* LUNA · Waybar · Material 3 */
+/* LUNA · Waybar · Windows 11 style taskbar, Material 3 colours */
 @import "colors.css";
 
 * {
     font-family: "Roboto", "Symbols Nerd Font", sans-serif;
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 500;
     min-height: 0;
     border: none;
 }
 
 window#waybar {
-    background: alpha(@surface_container, 0.82);
+    background: alpha(@surface_container, 0.86);
     color: @on_surface;
-    border-radius: 20px;
+    border-top: 1px solid alpha(@outline_variant, 0.6);
 }
 
 tooltip {
     background: @surface_container_high;
     color: @on_surface;
-    border-radius: 12px;
+    border-radius: 10px;
 }
 
-#workspaces,
-#clock,
-#tray,
-#language,
-#pulseaudio,
-#network,
-#battery,
-#custom-theme {
-    padding: 0 14px;
-    margin: 4px 0;
-    border-radius: 16px;
-    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
-                color 150ms cubic-bezier(0.2, 0, 0, 1);
+/* every clickable item: rounded hover tile */
+#image, #custom-search, #taskbar button, #workspaces button,
+#tray, #language, #status, #custom-theme, #clock {
+    border-radius: 8px;
+    margin: 4px 1px;
+    transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1);
 }
 
-window#waybar { border-radius: 24px; }
+#image { padding: 0 8px; }
+#image:hover, #taskbar button:hover, #language:hover,
+#status:hover, #clock:hover, #custom-theme:hover {
+    background: alpha(@on_surface, 0.09);
+}
 
-#workspaces { padding: 0 4px; margin-left: 6px; }
+/* search pill */
+#custom-search {
+    color: @on_surface_variant;
+    background: alpha(@surface_container_high, 0.9);
+    border: 1px solid alpha(@outline_variant, 0.7);
+    border-radius: 20px;
+    padding: 0 60px 0 14px;
+    margin: 7px 6px;
+}
+#custom-search:hover { background: @surface_container_high; color: @on_surface; }
 
+/* running windows */
+#taskbar button {
+    padding: 0 8px;
+    background: transparent;
+    border-bottom: 3px solid transparent;
+}
+#taskbar button.active {
+    background: alpha(@on_surface, 0.07);
+    border-bottom: 3px solid @primary;
+}
+
+/* workspaces (left) */
+#workspaces { margin-left: 6px; }
 #workspaces button {
     color: @on_surface_variant;
-    padding: 0 10px;
-    margin: 4px 2px;
-    border-radius: 12px;
+    padding: 0 9px;
     background: transparent;
-    min-width: 20px;
-    transition: all 200ms cubic-bezier(0.2, 0, 0, 1);
 }
+#workspaces button:hover { background: alpha(@on_surface, 0.09); box-shadow: none; }
+#workspaces button.active { color: @on_primary; background: @primary; }
 
-#workspaces button:hover {
-    background: alpha(@on_surface, 0.08);
-    box-shadow: none;
-}
-
-#workspaces button.active {
-    color: @on_primary;
-    background: @primary;
-    min-width: 36px;
-}
-
-#clock {
-    font-size: 15px;
-    font-weight: 600;
-}
-
-#pulseaudio:hover,
-#network:hover,
-#clock:hover { background: alpha(@on_surface, 0.08); }
-
+/* right side */
+#tray, #language, #custom-theme { padding: 0 10px; }
+#status { padding: 0 6px; }
+#network, #pulseaudio, #battery { padding: 0 6px; font-size: 14px; }
 #pulseaudio.muted { color: @outline; }
 #battery.warning  { color: @tertiary; }
 #battery.critical { color: @error; }
 
-#clock { margin-right: 6px; }
-
-#custom-theme {
-    font-size: 16px;
-    color: @on_secondary_container;
-    background: @secondary_container;
+#clock {
+    padding: 0 12px;
+    margin-right: 6px;
+    font-size: 12px;
 }
 
-#custom-theme:hover { background: alpha(@primary, 0.35); }
+#custom-theme { font-size: 15px; }

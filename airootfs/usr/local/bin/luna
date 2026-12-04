@@ -197,7 +197,7 @@ format=<span size="large"><b>Рабочий стол %s</b></span>\n%b
 default-timeout=800
 EOF
 
-    write_dock_css
+    write_pins
     write_drawer_css
 
     echo "$t" > "$STATE/applied"
@@ -207,7 +207,72 @@ rgba() {  # rgba RRGGBB alpha -> rgba(r, g, b, a)
     printf 'rgba(%d, %d, %d, %s)' "0x${1:0:2}" "0x${1:2:2}" "0x${1:4:2}" "$2"
 }
 
-# ── Dock (nwg-dock-hyprland): Material 3 pill in the middle of the bar ──
+# ── Taskbar pins (Waybar image modules): real app icons + running dot ──
+# class | command | icon name | title
+PINS="thunar|thunar|org.xfce.thunar|Файлы
+firefox|firefox|firefox|Firefox
+kitty|kitty -1|kitty|Терминал"
+RUNF="${XDG_RUNTIME_DIR:-/tmp}/luna-clients"
+
+pin_field() { echo "$PINS" | awk -F'|' -v c="$1" -v f="$2" '$1==c {print $f}'; }
+
+icon_path() {
+    local d f
+    for d in 64x64 48x48 128x128 scalable; do
+        for f in /usr/share/icons/Papirus/$d/apps/$1.svg /usr/share/icons/hicolor/$d/apps/$1.svg; do
+            [ -e "$f" ] && { echo "$f"; return; }
+        done
+    done
+    echo /usr/share/icons/Papirus/64x64/apps/application-x-executable.svg
+}
+
+write_pins() {
+    local dir="$CFG/waybar/pins" c icon body
+    mkdir -p "$dir"
+    while IFS='|' read -r c _ icon _; do
+        body=$(sed '/<?xml/d' "$(icon_path "$icon")" 2>/dev/null)
+        for s in off on; do
+            {
+                echo '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64">'
+                echo '<g transform="translate(9 3) scale(0.72)">'
+                echo "$body"
+                echo '</g>'
+                [ $s = on ] && echo "<rect x=\"25\" y=\"58\" width=\"14\" height=\"5\" rx=\"2.5\" fill=\"#$primary\"/>"
+                echo '</svg>'
+            } > "$dir/$c-$s.svg"
+        done
+    done <<< "$PINS"
+}
+
+pin() {  # Waybar image exec: icon path + tooltip
+    local s=off
+    grep -qxi "$1" "$RUNF" 2>/dev/null && s=on
+    echo "$CFG/waybar/pins/$1-$s.svg"
+    pin_field "$1" 4
+}
+
+open_app() {  # click on a pin: focus the running app, else start it
+    local c=$1 out
+    if grep -qxi "$c" "$RUNF" 2>/dev/null; then
+        out=$(hyprctl dispatch "hl.dsp.focus({ window = 'class:(?i)^$c\$' })" 2>&1)
+        [ "$out" = ok ] && return 0
+    fi
+    setsid -f sh -c "$(pin_field "$c" 2)" >/dev/null 2>&1
+}
+
+taskwatch() {  # keep the running-app list fresh for the pins (cheap: 2×/s)
+    local cur prev=x
+    while :; do
+        cur=$(hyprctl clients -j 2>/dev/null | jq -r '.[].class' | tr 'A-Z' 'a-z' | sort -u)
+        if [ "$cur" != "$prev" ]; then
+            echo "$cur" > "$RUNF"; prev=$cur
+            pkill -RTMIN+9 -x waybar 2>/dev/null
+        fi
+        sleep 0.5
+    done
+}
+
+# ── (legacy) Dock (nwg-dock-hyprland) ──
 write_dock_css() {
     mkdir -p "$CFG/nwg-dock-hyprland"
     cat > "$CFG/nwg-dock-hyprland/luna.css" <<EOF
@@ -331,12 +396,12 @@ decoration = { shadow = { color = 'rgba($shadow)' } } })" >/dev/null 2>&1
 
     pkill -SIGUSR2 -x waybar 2>/dev/null   # reload style
     pkill -RTMIN+8 -x waybar 2>/dev/null   # refresh theme button
+    pkill -RTMIN+9 -x waybar 2>/dev/null   # re-tint pinned app dots
     pkill -SIGUSR1 -x kitty  2>/dev/null   # reload colours
     makoctl reload 2>/dev/null
 
     # dock & drawer read CSS only at start: restart them (fast, ~100 ms)
     if [ -z "$first" ]; then
-        pgrep -x nwg-dock-hyprland >/dev/null && setsid -f luna dock >/dev/null 2>&1
         pgrep -x nwg-drawer >/dev/null && setsid -f luna drawer-daemon >/dev/null 2>&1
     fi
 
@@ -540,7 +605,7 @@ welcome() {
     sleep 2
     notify-send -a LUNA -t 12000 "Добро пожаловать в LUNA 🌊" \
 "Alt + Enter — терминал
-Alt + D или луна в доке — приложения
+Alt + D или «Пуск» — приложения
 Alt + F4 — закрыть окно
 Alt + ← / → или мышь к краю — рабочие столы
 Ctrl + Alt + стрелки — двигать плитки
@@ -577,6 +642,9 @@ perf() {
 
 case ${1:-} in
     perf) shift; perf "$@" ;;
+    pin) pin "$2" ;;
+    open) open_app "$2" ;;
+    taskwatch) taskwatch ;;
     theme) shift; theme_cmd "$@" ;;
     theme-daemon) daemon ;;
     dock) dock ;;
