@@ -1,6 +1,6 @@
 // LUNA · Waybar — bottom bar; the app dock (nwg-dock) floats in its centre
 {
-    "layer": "top",
+    "layer": "bottom",
     "position": "bottom",
     "exclusive": false,
     "height": 52,
