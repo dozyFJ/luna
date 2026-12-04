@@ -1,0 +1,4 @@
+# LUNA zsh (system config: grml-zsh-config)
+alias ll='ls -lah --color=auto'
+alias day='luna theme day'
+alias night='luna theme night'

@@ -1,0 +1,12 @@
+[Unit]
+Description=Create LUNA live user
+After=systemd-sysusers.service systemd-tmpfiles-setup.service
+Before=getty@tty1.service systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/luna-live-user
+
+[Install]
+WantedBy=multi-user.target

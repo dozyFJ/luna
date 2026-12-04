@@ -1,0 +1,92 @@
+/* LUNA · Waybar · Material 3 */
+@import "colors.css";
+
+* {
+    font-family: "Roboto", "Symbols Nerd Font", sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    min-height: 0;
+    border: none;
+}
+
+window#waybar {
+    background: alpha(@surface_container, 0.82);
+    color: @on_surface;
+    border-radius: 20px;
+}
+
+tooltip {
+    background: @surface_container_high;
+    color: @on_surface;
+    border-radius: 12px;
+}
+
+#custom-launcher,
+#workspaces,
+#clock,
+#tray,
+#language,
+#pulseaudio,
+#network,
+#battery,
+#custom-theme {
+    padding: 0 14px;
+    margin: 4px 0;
+    border-radius: 16px;
+    transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
+                color 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+#custom-launcher {
+    margin-left: 4px;
+    font-size: 16px;
+    color: @on_primary_container;
+    background: @primary_container;
+}
+
+#custom-launcher:hover { background: alpha(@primary, 0.35); }
+
+#workspaces { padding: 0 4px; }
+
+#workspaces button {
+    color: @on_surface_variant;
+    padding: 0 10px;
+    margin: 4px 2px;
+    border-radius: 12px;
+    background: transparent;
+    min-width: 20px;
+    transition: all 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+#workspaces button:hover {
+    background: alpha(@on_surface, 0.08);
+    box-shadow: none;
+}
+
+#workspaces button.active {
+    color: @on_primary;
+    background: @primary;
+    min-width: 36px;
+}
+
+#clock {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+#pulseaudio:hover,
+#network:hover,
+#clock:hover { background: alpha(@on_surface, 0.08); }
+
+#pulseaudio.muted { color: @outline; }
+#battery.warning  { color: @tertiary; }
+#battery.critical { color: @error; }
+
+#custom-theme {
+    margin-right: 4px;
+    font-size: 16px;
+    color: @on_secondary_container;
+    background: @secondary_container;
+}
+
+#custom-theme:hover { background: alpha(@primary, 0.35); }

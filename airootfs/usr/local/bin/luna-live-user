@@ -1,0 +1,11 @@
+#!/bin/bash
+# Create the LUNA live-session user on first boot of the ISO.
+set -e
+id luna >/dev/null 2>&1 && exit 0
+
+groups=()
+for g in wheel video input audio render; do
+    getent group "$g" >/dev/null && groups+=("$g")
+done
+IFS=, ; useradd -m -G "${groups[*]}" -s /usr/bin/zsh -c "LUNA" luna; unset IFS
+passwd -d luna >/dev/null
