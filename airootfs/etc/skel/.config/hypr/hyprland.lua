@@ -33,6 +33,8 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hyprsunset")
     hl.exec_cmd("hypridle")
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
+    hl.exec_cmd("luna dock")
+    hl.exec_cmd("luna drawer-daemon")
     hl.exec_cmd("luna theme-daemon")
     hl.exec_cmd("luna welcome")
 end)
@@ -116,6 +118,7 @@ hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 -- blur behind the bar and launcher
 hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },        blur = true })
 hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" },      blur = true })
+hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true })
 
 hl.window_rule({
@@ -135,11 +138,11 @@ local function key(k, d, o) hl.bind(k, d, o) end
 
 for _, m in ipairs({ mod, "ALT" }) do      -- ALT: handy in a VM where Win goes to the host
     key(m .. " + Return", hl.dsp.exec_cmd(terminal))
-    key(m .. " + D",      hl.dsp.exec_cmd(launcher))
+    key(m .. " + D",      hl.dsp.exec_cmd("luna drawer"))     -- app drawer (grid)
     key(m .. " + T",      hl.dsp.exec_cmd("luna theme toggle"))
 end
 
-key(mod .. " + Space", hl.dsp.exec_cmd(launcher))
+key(mod .. " + Space", hl.dsp.exec_cmd(launcher))           -- quick search (fuzzel)
 key(mod .. " + E",     hl.dsp.exec_cmd(files))
 key(mod .. " + B",     hl.dsp.exec_cmd(browser))
 key(mod .. " + Q",     hl.dsp.window.close())

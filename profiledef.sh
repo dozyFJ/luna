@@ -14,7 +14,12 @@ airootfs_image_type="squashfs"
 if [[ "${LUNA_RELEASE:-0}" == 1 ]]; then
   if [[ "${LUNA_RELEASE:-0}" == 1 ]]; then
   if [[ "${LUNA_RELEASE:-0}" == 1 ]]; then
+  if [[ "${LUNA_RELEASE:-0}" == 1 ]]; then
   airootfs_image_tool_options=('-comp' 'xz' '-Xbcj' 'x86,arm64' '-b' '1M' '-Xdict-size' '1M')
+else
+  # fast dev builds
+  airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '6' '-b' '1M')
+fi
 else
   # fast dev builds
   airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '6' '-b' '1M')

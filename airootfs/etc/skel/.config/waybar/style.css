@@ -21,7 +21,6 @@ tooltip {
     border-radius: 12px;
 }
 
-#custom-launcher,
 #workspaces,
 #clock,
 #tray,
@@ -37,16 +36,9 @@ tooltip {
                 color 150ms cubic-bezier(0.2, 0, 0, 1);
 }
 
-#custom-launcher {
-    margin-left: 4px;
-    font-size: 16px;
-    color: @on_primary_container;
-    background: @primary_container;
-}
+window#waybar { border-radius: 24px; }
 
-#custom-launcher:hover { background: alpha(@primary, 0.35); }
-
-#workspaces { padding: 0 4px; }
+#workspaces { padding: 0 4px; margin-left: 6px; }
 
 #workspaces button {
     color: @on_surface_variant;
@@ -82,8 +74,9 @@ tooltip {
 #battery.warning  { color: @tertiary; }
 #battery.critical { color: @error; }
 
+#clock { margin-right: 6px; }
+
 #custom-theme {
-    margin-right: 4px;
     font-size: 16px;
     color: @on_secondary_container;
     background: @secondary_container;
