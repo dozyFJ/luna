@@ -1,0 +1,8 @@
+NAME="LUNA Linux"
+PRETTY_NAME="LUNA Linux"
+ID=luna
+ID_LIKE=arch
+BUILD_ID=rolling
+ANSI_COLOR="38;2;150;120;255"
+HOME_URL="https://github.com/"
+LOGO=luna
