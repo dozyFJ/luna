@@ -1,10 +1,13 @@
-// LUNA · Waybar — full-width taskbar (Windows 11 style, Material 3 colours)
+// LUNA · Waybar — floating Material 3 bar
 // centre: Start · Search · pinned apps · running windows
 {
     "layer": "top",
     "position": "bottom",
     "exclusive": true,
-    "height": 48,
+    "height": 52,
+    "margin-bottom": 10,
+    "margin-left": 12,
+    "margin-right": 12,
     "spacing": 2,
 
     "modules-left": ["hyprland/workspaces"],
