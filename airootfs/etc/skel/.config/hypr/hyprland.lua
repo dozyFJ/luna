@@ -17,7 +17,9 @@ local launcher = "fuzzel"
 local files    = "thunar"
 local browser  = "firefox"
 
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+-- reserved bottom = bar height 52 + margin 10: Waybar and the dock overlap there
+-- (neither takes an exclusive zone, so the dock sits inside the bar)
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1, reserved = { bottom = 62 } })
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
@@ -36,6 +38,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("luna dock")
     hl.exec_cmd("luna drawer-daemon")
     hl.exec_cmd("luna theme-daemon")
+    hl.exec_cmd("luna edges")
     hl.exec_cmd("luna welcome")
 end)
 
@@ -154,20 +157,60 @@ key(mod .. " + L",     hl.dsp.exec_cmd("hyprlock"))
 key(mod .. " + SHIFT + M", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.exit()'"))
 key("Print", hl.dsp.exec_cmd('grim -g "$(slurp)" - | wl-copy'))
 
+-- ── Close windows (Windows habit + VM-friendly) ──
+key("ALT + F4", hl.dsp.window.close())
+key("ALT + Q",  hl.dsp.window.close())
+key("ALT + F11", hl.dsp.window.fullscreen())
+
+-- ── Workspaces: arrows left/right (+ screen edges, see `luna edges`) ──
+local ws = function(a) return hl.dsp.exec_cmd("luna ws " .. a) end
+key("ALT + left",               ws("prev"))
+key("ALT + right",              ws("next"))
+key(mod .. " + CTRL + left",    ws("prev"))
+key(mod .. " + CTRL + right",   ws("next"))
+key("ALT + Prior",              ws("move-prev"))   -- PageUp: take window along
+key("ALT + Next",               ws("move-next"))   -- PageDown
+key(mod .. " + mouse_down",     ws("next"))
+key(mod .. " + mouse_up",       ws("prev"))
+for i = 1, 9 do
+    key(mod .. " + " .. i,         ws(i))
+    key(mod .. " + SHIFT + " .. i, ws("move " .. i))
+end
+
+-- ── Tiles (auto split like Windows Snap: 1 → full, 2 → halves, 3 → ½ + ¼ + ¼ …) ──
+-- focus
 key(mod .. " + left",  hl.dsp.focus({ direction = "left" }))
 key(mod .. " + right", hl.dsp.focus({ direction = "right" }))
 key(mod .. " + up",    hl.dsp.focus({ direction = "up" }))
 key(mod .. " + down",  hl.dsp.focus({ direction = "down" }))
-
-for i = 1, 9 do
-    key(mod .. " + " .. i,         hl.dsp.focus({ workspace = i }))
-    key(mod .. " + SHIFT + " .. i, hl.dsp.window.move({ workspace = i }))
+key("ALT + up",        hl.dsp.focus({ direction = "up" }))
+key("ALT + down",      hl.dsp.focus({ direction = "down" }))
+key("ALT + Tab",       hl.dsp.window.cycle_next())
+-- snap / move tile
+for _, m in ipairs({ mod .. " + SHIFT", "CTRL + ALT" }) do
+    key(m .. " + left",  hl.dsp.window.move({ direction = "left" }))
+    key(m .. " + right", hl.dsp.window.move({ direction = "right" }))
+    key(m .. " + up",    hl.dsp.window.move({ direction = "up" }))
+    key(m .. " + down",  hl.dsp.window.move({ direction = "down" }))
 end
-key(mod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
-key(mod .. " + mouse_up",   hl.dsp.focus({ workspace = "e-1" }))
+-- resize tile
+local rep = { repeating = true }
+for _, m in ipairs({ mod .. " + ALT", "CTRL + ALT + SHIFT" }) do
+    key(m .. " + left",  hl.dsp.window.resize({ x = -40, y = 0,   relative = true }), rep)
+    key(m .. " + right", hl.dsp.window.resize({ x = 40,  y = 0,   relative = true }), rep)
+    key(m .. " + up",    hl.dsp.window.resize({ x = 0,   y = -40, relative = true }), rep)
+    key(m .. " + down",  hl.dsp.window.resize({ x = 0,   y = 40,  relative = true }), rep)
+end
+key("CTRL + ALT + S", hl.dsp.layout("togglesplit"))   -- rotate split ─ / │
+key("CTRL + ALT + V", hl.dsp.window.float({ action = "toggle" }))
+key("CTRL + ALT + T", hl.dsp.exec_cmd("luna theme pick"))      -- theme picker
+key(mod .. " + SHIFT + T", hl.dsp.exec_cmd("luna theme pick"))
 
-key(mod .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
-key(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+-- mouse: drag tile to re-order / snap, right-drag to resize
+for _, m in ipairs({ mod, "ALT" }) do
+    key(m .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
+    key(m .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+end
 
 local media = { locked = true, repeating = true }
 key("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), media)

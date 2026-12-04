@@ -6,6 +6,9 @@
 #   luna theme auto             follow the clock (DAY_START / NIGHT_START)
 #   luna theme apply            re-apply the current theme
 #   luna theme status [--waybar]
+#   luna theme set <id>         switch theme (ocean, sakura, synth, …)
+#   luna theme list             list themes
+#   luna theme pick             theme picker with previews (fuzzel)
 #   luna theme-daemon           background loop used by Hyprland (auto mode)
 #   luna welcome                one-time welcome notification
 set -uo pipefail
@@ -13,7 +16,7 @@ set -uo pipefail
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE="$CFG/luna"
 CONF="$STATE/luna.conf"
-WALLDIR=/usr/share/backgrounds/luna
+WALLDIR=${LUNA_WALLDIR:-/usr/share/backgrounds/luna}
 
 mkdir -p "$STATE"
 [ -f "$CONF" ] || cat > "$CONF" <<'EOF'
@@ -22,6 +25,9 @@ DAY_START=07:00
 NIGHT_START=20:00
 # warm screen at night (hyprsunset), Kelvin; 0 = off
 NIGHT_TEMP=4800
+# switch workspace when the pointer rests on the left/right screen edge
+EDGE_SWITCH=1
+EDGE_DELAY_MS=350
 EOF
 # shellcheck source=/dev/null
 . "$CONF"
@@ -45,35 +51,39 @@ wanted() {
     esac
 }
 
-# ── Material 3 palettes, seed #006A80 (ocean) ──────────────────────
-palette() {
-    if [ "$1" = day ]; then
-        background=F5FAFC surface=F5FAFC
-        surface_container=E9EFF1 surface_container_high=E3E9EB
-        on_surface=171D1E on_surface_variant=40484B
-        primary=006780 on_primary=FFFFFF
-        primary_container=B7EAFF on_primary_container=001F28
-        secondary=4C6268 secondary_container=CFE6EE on_secondary_container=071F24
-        tertiary=565D7E error=BA1A1A
-        outline=70787C outline_variant=BFC8CC shadow=00000033
-        # terminal ANSI
-        t0=171D1E t1=BA1A1A t2=1E7A5A t3=8A6A00 t4=006780 t5=565D7E t6=006A64 t7=5B6468
-        t8=40484B t9=D33A2C t10=2E9470 t11=A88400 t12=1E8FAA t13=6E7599 t14=008A82 t15=70787C
+# ── Themes: Material 3 palettes generated from AOS accents ─────────
+THEMEDIR=${LUNA_THEMEDIR:-/usr/share/luna/themes}
+DEFAULT_THEME=ocean
+PALETTE_KEYS="background surface surface_container surface_container_high on_surface
+on_surface_variant primary on_primary primary_container on_primary_container secondary
+secondary_container on_secondary_container tertiary error outline outline_variant"
+
+theme_id() {
+    local t; t=$(cat "$STATE/theme" 2>/dev/null || echo "$DEFAULT_THEME")
+    [ -f "$THEMEDIR/$t.palette" ] && echo "$t" || echo "$DEFAULT_THEME"
+}
+theme_name() { (. "$THEMEDIR/$1.palette" 2>/dev/null && echo "$NAME") || echo "$1"; }
+
+palette() {  # palette day|night  -> sets $primary, $surface, … for the current theme
+    local m=$1 th k v
+    th=$(theme_id)
+    # shellcheck source=/dev/null
+    . "$THEMEDIR/$th.palette"
+    for k in $PALETTE_KEYS; do
+        v="${m}_$k"; printf -v "$k" '%s' "${!v}"
+    done
+    if [ "$m" = day ]; then
+        shadow=00000033
+        t0=$on_surface t1=BA1A1A t2=1E7A5A t3=8A6A00 t4=$primary t5=$tertiary t6=006A64 t7=5B6468
+        t8=$on_surface_variant t9=D33A2C t10=2E9470 t11=A88400 t12=$primary t13=$tertiary t14=008A82 t15=$outline
         gtk=adw-gtk3 scheme=prefer-light icons=Papirus
     else
-        background=0F1416 surface=0F1416
-        surface_container=1B2427 surface_container_high=252F33
-        on_surface=DEE3E6 on_surface_variant=BFC8CC
-        primary=84D2E8 on_primary=003641
-        primary_container=004E5D on_primary_container=A9EDFF
-        secondary=B2CBD3 secondary_container=334A51 on_secondary_container=CEE7EF
-        tertiary=BFC4EB error=FFB4AB
-        outline=899296 outline_variant=3F484B shadow=00000066
-        t0=1B2427 t1=FFB4AB t2=8FD9B6 t3=E6C98A t4=84D2E8 t5=BFC4EB t6=7FE0D8 t7=DEE3E6
-        t8=3F484B t9=FFCDC7 t10=AEEBCF t11=F4DDA8 t12=A9EDFF t13=DADEFF t14=A6F2EA t15=F5FAFC
+        shadow=00000066
+        t0=$surface_container t1=FFB4AB t2=8FD9B6 t3=E6C98A t4=$primary t5=$tertiary t6=7FE0D8 t7=$on_surface
+        t8=$outline_variant t9=FFCDC7 t10=AEEBCF t11=F4DDA8 t12=$on_primary_container t13=$tertiary t14=A6F2EA t15=FFFFFF
         gtk=adw-gtk3-dark scheme=prefer-dark icons=Papirus-Dark
     fi
-    wallpaper="$WALLDIR/luna-$1.png"
+    wallpaper="$WALLDIR/$th-$m.jpg"
 }
 
 write_files() {
@@ -171,6 +181,19 @@ progress-color=over #${primary}66
 border-size=2
 border-color=#${error}
 default-timeout=0
+
+[app-name=luna-osd]
+anchor=bottom-center
+margin=0,0,84,0
+width=240
+padding=10,18
+border-radius=24
+text-alignment=center
+icons=0
+background-color=#${primary_container}f0
+text-color=#${on_primary_container}
+format=<span size="large"><b>Рабочий стол %s</b></span>\n%b
+default-timeout=800
 EOF
 
     write_dock_css
@@ -360,9 +383,10 @@ waybar_status() {
     m=$(mode)
     if [ "$t" = day ]; then icon=$''; else icon=$''; fi
     case $m in
-        auto) tip="Авто: день с $DAY_START, ночь с $NIGHT_START" ;;
-        *)    tip="Вручную · ПКМ — авто" ;;
+        auto) tip="Тема: $(theme_name "$(theme_id)") · авто: день с $DAY_START, ночь с $NIGHT_START" ;;
+        *)    tip="Тема: $(theme_name "$(theme_id)") · вручную" ;;
     esac
+    tip+="\\nЛКМ — день/ночь · ПКМ — выбрать тему"
     printf '{"text":"%s","tooltip":"%s","class":"%s","alt":"%s"}\n' "$icon" "$tip" "$t" "$m"
 }
 
@@ -379,11 +403,54 @@ theme_cmd() {
             echo auto > "$STATE/mode"; apply "$(wanted)" "$@" ;;
         apply)
             apply "$(wanted)" "$@" ;;
+        set)
+            local id=${1:-}
+            if [ ! -f "$THEMEDIR/$id.palette" ]; then
+                echo "unknown theme '$id'. Try: luna theme list" >&2; return 1
+            fi
+            shift
+            echo "$id" > "$STATE/theme"
+            apply "$(wanted)" --quiet "$@"
+            [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && notify-send -a LUNA -t 1800 \
+                -i "$THEMEDIR/$id.png" "Тема: $(theme_name "$id")" 2>/dev/null ;;
+        list)
+            local f id cur; cur=$(theme_id)
+            for f in "$THEMEDIR"/*.palette; do
+                id=$(basename "$f" .palette)
+                printf '%s %-12s %s\n' "$([ "$id" = "$cur" ] && echo '*' || echo ' ')" "$id" "$(theme_name "$id")"
+            done ;;
+        pick)  theme_pick ;;
         status)
             if [ "${1:-}" = --waybar ]; then waybar_status
-            else echo "mode: $(mode)   theme: $(applied)   (day $DAY_START, night $NIGHT_START)"; fi ;;
+            else echo "theme: $(theme_id)   mode: $(mode)   now: $(applied)   (day $DAY_START, night $NIGHT_START)"; fi ;;
         *)
-            echo "usage: luna theme day|night|toggle|auto|apply|status" >&2; return 1 ;;
+            echo "usage: luna theme set|list|pick|day|night|toggle|auto|apply|status" >&2; return 1 ;;
+    esac
+}
+
+# Theme picker: day/night modes first, then every theme with its preview.
+theme_pick() {
+    local ids=() f id cur sel m
+    cur=$(theme_id); m=$(mode)
+    for f in "$THEMEDIR"/*.palette; do ids+=("$(basename "$f" .palette)"); done
+    # ocean first, then alphabetical (flat themes last)
+    mapfile -t ids < <(printf '%s\n' "${ids[@]}" | sort | awk '/^ocean$/{print;next}{a[n++]=$0}END{for(i=0;i<n;i++)if(a[i]!~/^flat_/)print a[i];for(i=0;i<n;i++)if(a[i]~/^flat_/)print a[i]}')
+    sel=$(
+        {
+            printf '%s  Авто: день и ночь по часам\n' "$([ "$m" = auto ] && echo '●' || echo '○')"
+            printf '%s  Всегда день\n'  "$([ "$m" = day ] && echo '●' || echo '○')"
+            printf '%s  Всегда ночь\n'  "$([ "$m" = night ] && echo '●' || echo '○')"
+            for id in "${ids[@]}"; do
+                printf '%s%s\0icon\x1f%s\n' "$(theme_name "$id")" "$([ "$id" = "$cur" ] && echo '   ✓')" "$THEMEDIR/$id.png"
+            done
+        } | fuzzel --dmenu --index --prompt "Тема  " --placeholder "Ocean, Sakura, Synthwave…" \
+                   --lines 12 --width 34 --line-height 44 2>/dev/null
+    ) || return 0
+    case $sel in
+        0) theme_cmd auto ;;
+        1) theme_cmd day ;;
+        2) theme_cmd night ;;
+        *) [ -n "$sel" ] && theme_cmd set "${ids[$((sel - 3))]}" ;;
     esac
 }
 
@@ -399,15 +466,85 @@ daemon() {
     done
 }
 
+# ── Workspaces with a centred page-indicator OSD ──────────────────
+cur_ws() { hyprctl activeworkspace -j 2>/dev/null | jq -r '.id // 1'; }
+
+osd_ws() {  # Android-style dots: ○ ● ○
+    local cur=$1 n dots="" i
+    n=$(hyprctl workspaces -j 2>/dev/null | jq '[.[] | select(.id > 0) | .id] | max // 1')
+    (( n < 3 )) && n=3; (( cur > n )) && n=$cur
+    for ((i = 1; i <= n; i++)); do
+        if (( i == cur )); then dots+="●"; else dots+="○"; fi
+        (( i < n )) && dots+="   "
+    done
+    notify-send -a luna-osd -t 800 -h string:x-canonical-private-synchronous:luna-ws \
+        "$cur" "$dots" 2>/dev/null
+}
+
+ws() {
+    local a=${1:-next} b=${2:-} cur t
+    cur=$(cur_ws)
+    case $a in
+        next)      t=$(( cur < 9 ? cur + 1 : 9 )) ;;
+        prev)      t=$(( cur > 1 ? cur - 1 : 1 )) ;;
+        move-next) t=$(( cur < 9 ? cur + 1 : 9 )); b=move ;;
+        move-prev) t=$(( cur > 1 ? cur - 1 : 1 )); b=move ;;
+        move)      t=$b; b=move ;;
+        *)         t=$a ;;
+    esac
+    [[ $t =~ ^[0-9]+$ ]] || return 1
+    (( t == cur )) && [ "$b" != move ] && return 0
+    if [ "$b" = move ]; then
+        hyprctl dispatch "hl.dsp.window.move({ workspace = $t })" >/dev/null
+        hyprctl dispatch "hl.dsp.focus({ workspace = $t })" >/dev/null
+    else
+        hyprctl dispatch "hl.dsp.focus({ workspace = $t })" >/dev/null
+    fi
+    osd_ws "$t"
+}
+
+# ── Hot edges: rest the pointer on the left/right screen edge ─────
+edges() {
+    local left right x armed=1 hold=0 tick=0 need
+    need=$(( ${EDGE_DELAY_MS:-350} / 100 ))
+    while sleep 0.1; do
+        if (( tick % 50 == 0 )); then        # refresh layout every 5 s
+            . "$CONF"
+            read -r left right < <(hyprctl monitors -j 2>/dev/null |
+                jq -r '[min_by(.x).x, (max_by(.x + .width) | .x + .width - 1)] | @tsv')
+        fi
+        (( tick++ ))
+        [ "${EDGE_SWITCH:-1}" = 1 ] || continue
+        [ -n "${left:-}" ] || continue
+        x=$(hyprctl cursorpos 2>/dev/null | cut -d, -f1)
+        [[ $x =~ ^-?[0-9]+$ ]] || continue
+        if (( x <= left || x >= right )); then
+            (( hold++ ))
+            if (( armed && hold >= need )); then
+                armed=0
+                # don't steal the edge from fullscreen apps/games
+                if [ "$(hyprctl activewindow -j 2>/dev/null | jq -r '.fullscreen // 0')" = 0 ]; then
+                    if (( x <= left )); then ws prev; else ws next; fi
+                fi
+            fi
+        else
+            armed=1; hold=0
+        fi
+    done
+}
+
 welcome() {
     local flag="$STATE/welcomed"
     [ -f "$flag" ] && return 0
     sleep 2
     notify-send -a LUNA -t 12000 "Добро пожаловать в LUNA 🌊" \
-"Super/Alt + Enter — терминал
-Super/Alt + D или луна в доке — приложения
-Super/Alt + T — день / ночь
-Super + Q — закрыть окно" 2>/dev/null
+"Alt + Enter — терминал
+Alt + D или луна в доке — приложения
+Alt + F4 — закрыть окно
+Alt + ← / → или мышь к краю — рабочие столы
+Ctrl + Alt + стрелки — двигать плитки
+Alt + T — день / ночь
+Ctrl + Alt + T или ПКМ по ☀/🌙 — темы" 2>/dev/null
     touch "$flag"
 }
 
@@ -417,6 +554,8 @@ case ${1:-} in
     dock) dock ;;
     drawer) drawer ;;
     drawer-daemon) palette "$(applied)"; drawer_daemon ;;
+    ws) shift; ws "$@" ;;
+    edges) edges ;;
     welcome) welcome ;;
     *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
