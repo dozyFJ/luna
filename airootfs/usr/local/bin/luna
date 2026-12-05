@@ -12,6 +12,7 @@
 #   luna theme-daemon           background loop used by Hyprland (auto mode)
 #   luna welcome                one-time welcome notification
 #   luna perf on|off|toggle     fast mode: no blur / shadows, shorter animations
+#   luna sound startup|notify   play a system sound;  luna sound on|off
 set -uo pipefail
 
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -29,6 +30,8 @@ NIGHT_TEMP=4800
 # switch workspace when the pointer rests on the left/right screen edge
 EDGE_SWITCH=1
 EDGE_DELAY_MS=350
+# system sounds (startup chime, notifications): 1 = on, 0 = off
+SOUNDS=1
 EOF
 # shellcheck source=/dev/null
 . "$CONF"
@@ -177,6 +180,7 @@ max-icon-size=40
 default-timeout=4500
 anchor=top-right
 progress-color=over #${primary}66
+on-notify=exec luna sound notify
 
 [urgency=high]
 border-size=2
@@ -195,6 +199,7 @@ background-color=#${primary_container}f0
 text-color=#${on_primary_container}
 format=<span size="large"><b>Рабочий стол %s</b></span>\n%b
 default-timeout=800
+on-notify=none
 EOF
 
     write_pins
@@ -599,6 +604,28 @@ edges() {
     done
 }
 
+# ── system sounds: /usr/share/sounds/luna/<name>.wav (tools/gen-sounds.py) ──
+sound() {
+    local name=${1:-} f
+    case $name in
+        on|off)
+            local v; [ $name = on ] && v=1 || v=0
+            if grep -q '^SOUNDS=' "$CONF" 2>/dev/null; then
+                sed -i "s/^SOUNDS=.*/SOUNDS=$v/" "$CONF"
+            else
+                echo "SOUNDS=$v" >> "$CONF"
+            fi
+            echo "sounds: $name"; return 0 ;;
+    esac
+    [ "${SOUNDS:-1}" = 1 ] || return 0
+    f="${LUNA_SOUNDDIR:-/usr/share/sounds/luna}/$name.wav"
+    [ -f "$f" ] || return 0
+    if [ "$name" = startup ]; then      # at login PipeWire may still be starting
+        for _ in $(seq 30); do wpctl status >/dev/null 2>&1 && break; sleep 0.2; done
+    fi
+    pw-play --volume 0.6 "$f" >/dev/null 2>&1 &
+}
+
 welcome() {
     local flag="$STATE/welcomed"
     [ -f "$flag" ] && return 0
@@ -645,6 +672,7 @@ case ${1:-} in
     pin) pin "$2" ;;
     open) open_app "$2" ;;
     taskwatch) taskwatch ;;
+    sound) sound "$2" ;;
     theme) shift; theme_cmd "$@" ;;
     theme-daemon) daemon ;;
     dock) dock ;;

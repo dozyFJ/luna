@@ -18,7 +18,7 @@ else
   airootfs_image_tool_options=('-comp' 'zstd' '-Xcompression-level' '6' '-b' '1M')
 fi
 bootstrap_tarball_compression=('zstd' '-c' '-T0' '--auto-threads=logical' '--long' '-19')
-kernel_params_x86_64="quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto nowatchdog"
+kernel_params_x86_64="quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto nowatchdog"
 kernel_params_aarch64="clk_ignore_unused pd_ignore_unused arm64.nopauth"
 file_permissions=(
   ["/etc/shadow"]="0:0:400"

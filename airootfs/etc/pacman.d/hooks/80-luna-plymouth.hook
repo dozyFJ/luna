@@ -1,0 +1,11 @@
+# LUNA: make the luna splash the default before the initramfs is built (90-mkinitcpio-install)
+[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = plymouth
+
+[Action]
+Description = Setting the LUNA boot splash...
+When = PostTransaction
+Exec = /usr/bin/plymouth-set-default-theme luna

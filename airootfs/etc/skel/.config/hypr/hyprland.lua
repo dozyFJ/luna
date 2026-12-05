@@ -46,6 +46,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("luna drawer-daemon")
     hl.exec_cmd("luna theme-daemon")
     hl.exec_cmd("luna edges")
+    hl.exec_cmd("luna sound startup")
     hl.exec_cmd("luna welcome")
 end)
 
