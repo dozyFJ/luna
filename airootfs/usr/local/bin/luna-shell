@@ -1,0 +1,696 @@
+#!/usr/bin/env python3
+"""luna-shell — LUNA side panel and control centre (GTK3 + layer-shell).
+
+  luna-shell toggle sidebar   left panel: clock, calendar, events, notifications
+  luna-shell toggle cc        control centre card in the middle of the screen
+  luna-shell hide | reload    hide both | re-read theme colours
+  luna-shell daemon           the resident process (started by Hyprland)
+
+Colours come from ~/.config/waybar/colors.css (written by `luna theme`).
+"""
+import calendar, datetime, json, os, re, signal, subprocess, sys, time
+
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+FIFO, PIDF = f"{RUN}/luna-shell.fifo", f"{RUN}/luna-shell.pid"
+CFG = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+STATE = f"{CFG}/luna"
+EVENTS = f"{STATE}/events.json"
+CLEARED = f"{STATE}/notif-cleared"
+
+MONTHS = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август",
+          "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+              "сентября", "октября", "ноября", "декабря"]
+WEEKDAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
+WD_SHORT = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+
+# Symbols Nerd Font glyphs
+I = dict(wifi="", eth="\U000f0200", bell_off="", bulb="", moon="", sun="",
+         bolt="", music="", vol="", mute="", cam="", lock="",
+         power="", reboot="", logout="", left="", right="", close="",
+         plus="", leaf="", gauge="", rocket="", batt="", plug="",
+         bell="", trash="", cal="", gear="")
+
+
+# ── helpers ──────────────────────────────────────────────
+def sh(cmd, timeout=3):
+    try:
+        return subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+def run(cmd):
+    subprocess.Popen(cmd, shell=True, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read(path, default=""):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return default
+
+
+def alive():
+    try:
+        os.kill(int(read(PIDF, "0")), 0)
+        return int(read(PIDF, "0")) > 0
+    except (OSError, ValueError):
+        return False
+
+
+def client(args):
+    if args and args[0] in ("reload", "hide") and not alive():
+        return
+    if not alive():
+        me = os.path.abspath(sys.argv[0])
+        subprocess.Popen([me, "daemon"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            if alive() and os.path.exists(FIFO):
+                break
+            time.sleep(0.03)
+    fd = os.open(FIFO, os.O_WRONLY | os.O_NONBLOCK)
+    os.write(fd, (" ".join(args) + "\n").encode())
+    os.close(fd)
+
+
+# ── data: events, notifications, system state ────────────
+def load_events():
+    try:
+        return json.load(open(EVENTS))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_events(ev):
+    os.makedirs(STATE, exist_ok=True)
+    json.dump(ev, open(EVENTS, "w"), ensure_ascii=False, indent=1)
+
+
+def _flat(v):
+    return v.get("data") if isinstance(v, dict) and "data" in v and "type" in v else v
+
+
+def notifications():
+    seen, out = set(), []
+    cleared = int(read(CLEARED, "0") or 0)
+    for cmd in ("makoctl list -j", "makoctl history -j"):
+        try:
+            data = json.loads(sh(cmd) or "[]")
+        except ValueError:
+            continue
+        if isinstance(data, dict) and "data" in data:      # old a{sv} format
+            data = data["data"][0] if data["data"] else []
+        for it in data if isinstance(data, list) else []:
+            it = {k: _flat(v) for k, v in it.items()}
+            nid = int(it.get("id", 0) or 0)
+            if nid in seen or nid <= cleared or it.get("app_name") == "luna-osd":
+                continue
+            seen.add(nid)
+            out.append(dict(id=nid, app=it.get("app_name") or "", summary=it.get("summary") or "",
+                            body=re.sub(r"<[^>]+>", "", it.get("body") or "")))
+    return sorted(out, key=lambda n: -n["id"])
+
+
+def luna_conf(key, default):
+    m = re.search(rf"^{key}=(.*)$", read(f"{STATE}/luna.conf"), re.M)
+    return m.group(1).strip() if m else default
+
+
+def net_state():
+    wl = [d for d in os.listdir("/sys/class/net") if os.path.isdir(f"/sys/class/net/{d}/wireless")]
+    if wl:
+        soft = sh("rfkill -n -o TYPE,SOFT")
+        on = not re.search(r"wlan\s+blocked", soft)
+        ssid = re.search(r"SSID: (.+)", sh(f"iw dev {wl[0]} link"))
+        return dict(kind="wifi", on=on, sub=ssid.group(1) if ssid else ("Не подключено" if on else "Выключен"))
+    up = [d for d in os.listdir("/sys/class/net") if d != "lo" and read(f"/sys/class/net/{d}/operstate") == "up"]
+    return dict(kind="eth", on=bool(up), sub="Подключено" if up else "Нет сети")
+
+
+def volume():
+    out = sh("wpctl get-volume @DEFAULT_AUDIO_SINK@")
+    m = re.search(r"([\d.]+)", out)
+    return (float(m.group(1)) if m else 0.0), "MUTED" in out, bool(m)
+
+
+def brightness():
+    out = sh("brightnessctl -m -c backlight")
+    parts = out.split(",")
+    if len(parts) >= 5 and parts[3].endswith("%"):
+        return int(parts[3][:-1])
+    return None
+
+
+def battery():
+    for b in sorted(os.listdir("/sys/class/power_supply")) if os.path.isdir("/sys/class/power_supply") else []:
+        if b.startswith("BAT"):
+            return read(f"/sys/class/power_supply/{b}/capacity"), read(f"/sys/class/power_supply/{b}/status")
+    return None
+
+
+# ── UI ───────────────────────────────────────────────────
+def ui():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GtkLayerShell", "0.1")
+    from gi.repository import Gtk, Gdk, GLib, GtkLayerShell as LS
+
+    CSS = """
+* { font-family: Roboto, "Symbols Nerd Font", sans-serif; }
+window { background-color: transparent; }
+#backdrop-sidebar { background-color: alpha(black, 0.10); }
+#backdrop-cc { background-color: alpha(black, 0.38); }
+.card { background-color: alpha(@surface_container, 0.97); color: @on_surface;
+        border-radius: 28px; padding: 18px; box-shadow: 0 10px 32px alpha(black, 0.35); }
+.section { background-color: alpha(@surface_container_high, 0.75); border-radius: 22px; padding: 12px; }
+label { color: @on_surface; }
+.muted { color: @on_surface_variant; }
+.time { font-size: 40px; font-weight: 300; }
+.title { font-size: 15px; font-weight: 600; }
+.small { font-size: 11px; }
+button { background-image: none; background-color: transparent; border: none; box-shadow: none;
+         text-shadow: none; color: @on_surface; border-radius: 16px; padding: 6px 10px;
+         transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1); }
+button:hover { background-color: alpha(@primary, 0.16); }
+button label { color: inherit; }
+.icon { font-size: 16px; }
+.iconbtn { min-width: 36px; min-height: 36px; padding: 0; border-radius: 18px; }
+.tile { background-color: @surface_container_high; border-radius: 20px; padding: 12px 14px; }
+.tile:hover { background-color: alpha(@primary, 0.20); }
+.tile.on { background-color: @primary; }
+.tile.on label { color: @on_primary; }
+.tile .icon { font-size: 18px; }
+.seg button { background-color: @surface_container_high; border-radius: 0; padding: 8px 6px; }
+.seg button:first-child { border-radius: 18px 0 0 18px; }
+.seg button:last-child { border-radius: 0 18px 18px 0; }
+.seg button.on { background-color: @secondary_container; }
+.seg button.on label { color: @on_secondary_container; }
+scale trough { min-height: 12px; border-radius: 6px; background-color: alpha(@on_surface, 0.12);
+               background-image: none; border: none; box-shadow: none; }
+scale highlight { background-color: @primary; background-image: none; border-radius: 6px; border: none; }
+scale slider { min-width: 22px; min-height: 22px; border-radius: 99px; background-color: @primary;
+               background-image: none; border: 4px solid @surface_container_high; box-shadow: none;
+               outline: none; margin: -6px 0; }
+.day { min-width: 38px; min-height: 38px; padding: 0; border-radius: 19px; }
+.day.other label { color: alpha(@on_surface, 0.35); }
+.day.sel { background-color: @primary_container; }
+.day.sel label { color: @on_primary_container; }
+.day.today { background-color: @primary; }
+.day.today label { color: @on_primary; }
+.dot { font-size: 7px; color: @primary; }
+.day.today .dot { color: @on_primary; }
+.wd { font-size: 11px; color: @on_surface_variant; }
+entry { background-color: @surface_container_high; color: @on_surface; border: none; border-radius: 20px;
+        min-height: 40px; padding: 0 16px; box-shadow: none; caret-color: @primary; background-image: none; }
+entry:focus { box-shadow: inset 0 0 0 2px @primary; }
+.event { background-color: @surface_container_high; border-radius: 16px; padding: 8px 6px 8px 14px; }
+.event .tm { color: @primary; font-weight: 600; }
+.notif { background-color: @surface_container_high; border-radius: 18px; padding: 10px 12px; }
+.notif .app { font-size: 11px; color: @primary; font-weight: 600; }
+.notif .sum { font-weight: 600; }
+scrolledwindow, viewport { background-color: transparent; border: none; }
+undershoot, overshoot { background: none; }
+"""
+
+    def colors_css():
+        path = f"{CFG}/waybar/colors.css"
+        base = ("@define-color background #0F1417; @define-color surface #0F1417;"
+                "@define-color surface_container #1B2023; @define-color surface_container_high #262B2E;"
+                "@define-color on_surface #DFE3E7; @define-color on_surface_variant #BDC8CF;"
+                "@define-color primary #90DCFF; @define-color on_primary #003546;"
+                "@define-color primary_container #004D66; @define-color on_primary_container #C2E8FF;"
+                "@define-color secondary_container #344A52; @define-color on_secondary_container #CFE6F1;"
+                "@define-color outline #879298; @define-color outline_variant #3F484C;"
+                "@define-color tertiary #CDC0E9; @define-color error #FFB4AB; @define-color secondary #B4CAD3;")
+        return base + "\n" + read(path)
+
+    provider = Gtk.CssProvider()
+
+    def load_css():
+        try:
+            provider.load_from_data((colors_css() + CSS).encode())
+        except GLib.Error as e:
+            print("css:", e, file=sys.stderr)
+
+    load_css()
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+    def L(text="", cls=(), xalign=0.0, wrap=False):
+        lab = Gtk.Label(label=text, xalign=xalign)
+        for c in cls:
+            lab.get_style_context().add_class(c)
+        if wrap:
+            lab.set_line_wrap(True); lab.set_max_width_chars(34)
+        return lab
+
+    def B(child, cls=(), cb=None, tip=None):
+        b = Gtk.Button()
+        b.add(child if isinstance(child, Gtk.Widget) else L(child, ("icon",), 0.5))
+        for c in cls:
+            b.get_style_context().add_class(c)
+        if cb:
+            b.connect("clicked", lambda *_: cb())
+        if tip:
+            b.set_tooltip_text(tip)
+        return b
+
+    def clear(box):
+        for ch in box.get_children():
+            box.remove(ch)
+
+    class Panel(Gtk.Window):
+        def __init__(self, name, halign, valign, width):
+            super().__init__()
+            self.name = name
+            vis = self.get_screen().get_rgba_visual()
+            if vis:
+                self.set_visual(vis)
+            self.set_app_paintable(True)
+            LS.init_for_window(self)
+            LS.set_namespace(self, f"luna-{name}")
+            LS.set_layer(self, LS.Layer.OVERLAY)
+            for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+                LS.set_anchor(self, e, True)
+            LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            back = Gtk.EventBox(name=f"backdrop-{name}")
+            back.connect("button-press-event", self.on_back)
+            self.add(back)
+            self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self.card.get_style_context().add_class("card")
+            self.card.set_size_request(width, -1)
+            self.card.set_halign(halign); self.card.set_valign(valign)
+            self.card.set_margin_start(12); self.card.set_margin_end(12)
+            self.card.set_margin_top(12); self.card.set_margin_bottom(12)
+            catcher = Gtk.EventBox()
+            catcher.add(self.card)
+            catcher.set_halign(halign); catcher.set_valign(valign)
+            catcher.connect("button-press-event", lambda *_: True)    # clicks on the card stay inside
+            back.add(catcher)
+            self.connect("key-press-event", self.on_key)
+
+        def on_back(self, w, ev):
+            self.close_panel(); return True
+
+        def on_key(self, w, ev):
+            if ev.keyval == Gdk.KEY_Escape:
+                self.close_panel(); return True
+            return False
+
+        def open_panel(self):
+            self.refresh()
+            LS.set_keyboard_mode(self, LS.KeyboardMode.EXCLUSIVE)
+            self.show_all(); self.after_show()
+
+        def close_panel(self):
+            LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            self.hide()
+
+        def after_show(self):
+            pass
+
+    # ── left sidebar: clock, calendar, events, notifications ──
+    class Sidebar(Panel):
+        def __init__(self):
+            super().__init__("sidebar", Gtk.Align.START, Gtk.Align.FILL, 380)
+            self.view = datetime.date.today().replace(day=1)
+            self.sel = datetime.date.today()
+            self.time_l = L("", ("time",)); self.date_l = L("", ("muted",))
+            head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            head.pack_start(self.time_l, False, False, 0); head.pack_start(self.date_l, False, False, 0)
+            self.card.pack_start(head, False, False, 4)
+
+            cal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            cal.get_style_context().add_class("section")
+            nav = Gtk.Box(spacing=4)
+            self.month_l = L("", ("title",))
+            nav.pack_start(self.month_l, True, True, 6)
+            nav.pack_start(B(I["left"], ("iconbtn",), lambda: self.shift(-1)), False, False, 0)
+            nav.pack_start(B(I["right"], ("iconbtn",), lambda: self.shift(1)), False, False, 0)
+            cal.pack_start(nav, False, False, 0)
+            self.grid = Gtk.Grid(column_homogeneous=True, row_spacing=2, column_spacing=2)
+            cal.pack_start(self.grid, False, False, 0)
+            self.card.pack_start(cal, False, False, 0)
+
+            ev = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            ev.get_style_context().add_class("section")
+            self.ev_title = L("", ("title",))
+            ev.pack_start(self.ev_title, False, False, 2)
+            self.ev_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            ev.pack_start(self.ev_list, False, False, 0)
+            self.entry = Gtk.Entry(placeholder_text="Добавить: 14:30 Встреча")
+            self.entry.connect("activate", self.add_event)
+            ev.pack_start(self.entry, False, False, 0)
+            self.card.pack_start(ev, False, False, 0)
+
+            nf = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            nf.get_style_context().add_class("section")
+            nh = Gtk.Box()
+            nh.pack_start(L("Уведомления", ("title",)), True, True, 2)
+            nh.pack_start(B(L("Очистить", ("small",), 0.5), (), self.clear_notifs), False, False, 0)
+            nf.pack_start(nh, False, False, 0)
+            self.nf_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            sc.add(self.nf_list)
+            nf.pack_start(sc, True, True, 0)
+            self.card.pack_start(nf, True, True, 0)
+            GLib.timeout_add_seconds(5, self.tick)
+
+        def tick(self):
+            if self.get_visible():
+                now = datetime.datetime.now()
+                self.time_l.set_text(now.strftime("%H:%M"))
+                self.date_l.set_text(f"{WEEKDAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}")
+            return True
+
+        def refresh(self):
+            today = datetime.date.today()
+            if self.sel < today - datetime.timedelta(days=400):
+                self.sel = today
+            self.tick_force()
+            self.draw_cal(); self.draw_events(); self.draw_notifs()
+
+        def tick_force(self):
+            now = datetime.datetime.now()
+            self.time_l.set_text(now.strftime("%H:%M"))
+            self.date_l.set_text(f"{WEEKDAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}")
+
+        def shift(self, d):
+            m = self.view.month - 1 + d
+            self.view = datetime.date(self.view.year + m // 12, m % 12 + 1, 1)
+            self.draw_cal()
+
+        def pick(self, day):
+            self.sel = day
+            if day.month != self.view.month:
+                self.view = day.replace(day=1)
+            self.draw_cal(); self.draw_events()
+
+        def draw_cal(self):
+            clear(self.grid)
+            self.month_l.set_text(f"{MONTHS[self.view.month - 1]} {self.view.year}")
+            for i, w in enumerate(WD_SHORT):
+                self.grid.attach(L(w, ("wd",), 0.5), i, 0, 1, 1)
+            events = load_events(); today = datetime.date.today()
+            weeks = calendar.Calendar(0).monthdatescalendar(self.view.year, self.view.month)
+            for r, week in enumerate(weeks):
+                for c, day in enumerate(week):
+                    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                    box.pack_start(L(str(day.day), (), 0.5), False, False, 0)
+                    box.pack_start(L("●" if events.get(day.isoformat()) else " ", ("dot",), 0.5), False, False, 0)
+                    cls = ["day"]
+                    if day.month != self.view.month: cls.append("other")
+                    if day == today: cls.append("today")
+                    elif day == self.sel: cls.append("sel")
+                    b = B(box, cls, (lambda d=day: self.pick(d)))
+                    self.grid.attach(b, c, r + 1, 1, 1)
+            self.grid.show_all()
+
+        def draw_events(self):
+            clear(self.ev_list)
+            d = self.sel
+            label = "Сегодня" if d == datetime.date.today() else f"{d.day} {MONTHS_GEN[d.month - 1]}"
+            self.ev_title.set_text(f"События · {label}")
+            items = load_events().get(d.isoformat(), [])
+            if not items:
+                self.ev_list.pack_start(L("Нет событий", ("muted", "small")), False, False, 2)
+            for i, e in enumerate(items):
+                row = Gtk.Box(spacing=8); row.get_style_context().add_class("event")
+                if e.get("t"):
+                    row.pack_start(L(e["t"], ("tm",)), False, False, 0)
+                row.pack_start(L(e.get("x", ""), (), 0.0, True), True, True, 0)
+                row.pack_start(B(I["close"], ("iconbtn",), lambda i=i: self.del_event(i), "Удалить"), False, False, 0)
+                self.ev_list.pack_start(row, False, False, 0)
+            self.ev_list.show_all()
+
+        def add_event(self, entry):
+            text = entry.get_text().strip()
+            if not text:
+                return
+            m = re.match(r"^(\d{1,2})[:.](\d{2})\s+(.*)$", text)
+            item = {"t": f"{int(m.group(1)):02d}:{m.group(2)}", "x": m.group(3)} if m else {"t": "", "x": text}
+            ev = load_events(); key = self.sel.isoformat()
+            ev.setdefault(key, []).append(item)
+            ev[key].sort(key=lambda e: e.get("t") or "99")
+            save_events(ev); entry.set_text("")
+            self.draw_cal(); self.draw_events()
+
+        def del_event(self, i):
+            ev = load_events(); key = self.sel.isoformat()
+            if key in ev and i < len(ev[key]):
+                ev[key].pop(i)
+                if not ev[key]: del ev[key]
+                save_events(ev)
+            self.draw_cal(); self.draw_events()
+
+        def draw_notifs(self):
+            clear(self.nf_list)
+            items = notifications()
+            if not items:
+                self.nf_list.pack_start(L("Нет новых уведомлений", ("muted", "small")), False, False, 2)
+            for n in items[:30]:
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                box.get_style_context().add_class("notif")
+                if n["app"]: box.pack_start(L(n["app"], ("app",)), False, False, 0)
+                if n["summary"]: box.pack_start(L(n["summary"], ("sum",), 0.0, True), False, False, 0)
+                if n["body"]: box.pack_start(L(n["body"], ("muted",), 0.0, True), False, False, 0)
+                self.nf_list.pack_start(box, False, False, 0)
+            self.nf_list.show_all()
+
+        def clear_notifs(self):
+            items = notifications()
+            if items:
+                os.makedirs(STATE, exist_ok=True)
+                open(CLEARED, "w").write(str(max(n["id"] for n in items)))
+            run("makoctl dismiss --all")
+            self.draw_notifs()
+
+    # ── control centre: tiles, sliders, power profile, session ──
+    class ControlCentre(Panel):
+        def __init__(self):
+            super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.CENTER, 440)
+            head = Gtk.Box(spacing=4)
+            head.pack_start(L("Центр управления", ("title",)), True, True, 6)
+            head.pack_start(B(I["cam"], ("iconbtn",), self.shot, "Снимок области"), False, False, 0)
+            head.pack_start(B(I["lock"], ("iconbtn",), lambda: self.do("hyprlock"), "Заблокировать"), False, False, 0)
+            head.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
+            self.card.pack_start(head, False, False, 0)
+
+            self.power_row = Gtk.Box(spacing=8, homogeneous=True)
+            for icon, text, cmd in ((I["power"], "Выключить", "systemctl poweroff"),
+                                    (I["reboot"], "Перезагрузка", "systemctl reboot"),
+                                    (I["logout"], "Выйти", "hyprctl dispatch 'hl.dsp.exit()'")):
+                bx = Gtk.Box(spacing=8); bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text), False, False, 0)
+                self.power_row.pack_start(B(bx, ("tile",), lambda c=cmd: self.do(c)), True, True, 0)
+            self.card.pack_start(self.power_row, False, False, 0)
+
+            self.tiles = Gtk.Grid(column_homogeneous=True, row_spacing=10, column_spacing=10)
+            self.card.pack_start(self.tiles, False, False, 0)
+
+            sl = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            sl.get_style_context().add_class("section")
+            self.vol_btn = B(I["vol"], ("iconbtn",), self.toggle_mute, "Без звука")
+            self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            self.vol.set_draw_value(False)
+            self.vol.connect("value-changed", self.on_vol)
+            row = Gtk.Box(spacing=8); row.pack_start(self.vol_btn, False, False, 0); row.pack_start(self.vol, True, True, 0)
+            sl.pack_start(row, False, False, 0)
+            self.bri = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+            self.bri.set_draw_value(False)
+            self.bri.connect("value-changed", self.on_bri)
+            self.bri_row = Gtk.Box(spacing=8)
+            self.bri_row.pack_start(B(I["sun"], ("iconbtn",)), False, False, 0); self.bri_row.pack_start(self.bri, True, True, 0)
+            sl.pack_start(self.bri_row, False, False, 0)
+            self.card.pack_start(sl, False, False, 0)
+
+            self.prof_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.prof_box.pack_start(L("Режим питания", ("muted", "small")), False, False, 2)
+            self.seg = Gtk.Box(homogeneous=True); self.seg.get_style_context().add_class("seg")
+            self.prof_btns = {}
+            for key, icon, text in (("power-saver", I["leaf"], "Экономия"), ("balanced", I["gauge"], "Баланс"),
+                                    ("performance", I["rocket"], "Мощность")):
+                bx = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+                bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text, ("small",)), False, False, 0)
+                b = B(bx, (), lambda k=key: self.set_profile(k))
+                self.prof_btns[key] = b; self.seg.pack_start(b, True, True, 0)
+            self.prof_box.pack_start(self.seg, False, False, 0)
+            self.card.pack_start(self.prof_box, False, False, 0)
+
+            foot = Gtk.Box(spacing=8)
+            self.batt_l = L("", ("muted", "small"))
+            foot.pack_start(self.batt_l, True, True, 6)
+            foot.pack_start(B(L("Звук…", ("small",), 0.5), (), lambda: self.do("pavucontrol")), False, False, 0)
+            foot.pack_start(B(L("Сеть…", ("small",), 0.5), (), lambda: self.do("kitty -1 --class luna-net -e iwctl")), False, False, 0)
+            self.card.pack_start(foot, False, False, 0)
+            self._pending = {}
+
+        def do(self, cmd):
+            self.close_panel(); run(cmd)
+
+        def shot(self):
+            self.close_panel(); run("sleep 0.35; grim -g \"$(slurp)\" - | wl-copy && notify-send -a LUNA 'Снимок скопирован'")
+
+        def toggle_power(self):
+            self.power_row.set_visible(not self.power_row.get_visible())
+
+        def tile(self, icon, title, sub, on, cb, col, row):
+            box = Gtk.Box(spacing=10)
+            box.pack_start(L(icon, ("icon",)), False, False, 0)
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            txt.pack_start(L(title, ("title",)), False, False, 0)
+            if sub: txt.pack_start(L(sub, ("small",)), False, False, 0)
+            box.pack_start(txt, True, True, 0)
+            b = B(box, ("tile", "on") if on else ("tile",), cb)
+            self.tiles.attach(b, col, row, 1, 1)
+
+        def refresh(self):
+            clear(self.tiles)
+            n = net_state()
+            if n["kind"] == "wifi":
+                self.tile(I["wifi"], "Wi‑Fi", n["sub"], n["on"], self.toggle_wifi, 0, 0)
+            else:
+                self.tile(I["eth"], "Сеть", n["sub"], n["on"], lambda: self.do("kitty -1 --class luna-net -e iwctl"), 0, 0)
+            dnd = "do-not-disturb" in sh("makoctl mode")
+            self.tile(I["bell_off"], "Не беспокоить", "Вкл" if dnd else "Выкл", dnd, self.toggle_dnd, 1, 0)
+            night = read(f"{STATE}/nightlight") == "on"
+            self.tile(I["bulb"], "Ночной свет", "Тёплый экран" if night else "Выкл", night, self.toggle_night, 0, 1)
+            dark = read(f"{STATE}/applied") == "night"
+            self.tile(I["moon"], "Тёмная тема", "Ночь" if dark else "День", dark, lambda: self.act("luna theme toggle"), 1, 1)
+            perf = read(f"{STATE}/perf") == "on"
+            self.tile(I["bolt"], "Быстрый режим", "Без эффектов" if perf else "Все эффекты", perf, lambda: self.act("luna perf toggle"), 0, 2)
+            snd = luna_conf("SOUNDS", "1") == "1"
+            self.tile(I["music"], "Звуки LUNA", "Вкл" if snd else "Выкл", snd,
+                      lambda: self.act(f"luna sound {'off' if snd else 'on'}"), 1, 2)
+            self.tiles.show_all()
+
+            v, muted, ok = volume()
+            self._quiet = True
+            self.vol.set_sensitive(ok); self.vol.set_value(round(v * 100))
+            self.vol_btn.get_child().set_text(I["mute"] if muted else I["vol"])
+            b = brightness()
+            self.bri_row.set_no_show_all(b is None)
+            if b is not None: self.bri.set_value(b)
+            prof = sh("powerprofilesctl get")
+            self.prof_box.set_no_show_all(not prof)
+            for k, btn in self.prof_btns.items():
+                ctx = btn.get_style_context()
+                ctx.add_class("on") if k == prof else ctx.remove_class("on")
+            bt = battery()
+            self.batt_l.set_text(f"{I['plug'] if bt and bt[1] == 'Charging' else I['batt']}  {bt[0]}%" if bt else "")
+            self._quiet = False
+
+        def after_show(self):
+            self.power_row.hide()
+            if self.bri_row.get_no_show_all(): self.bri_row.hide()
+            if self.prof_box.get_no_show_all(): self.prof_box.hide()
+
+        def act(self, cmd):
+            subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6)
+            self.refresh()
+
+        def toggle_wifi(self):
+            n = net_state()
+            self.act(f"rfkill {'block' if n['on'] else 'unblock'} wifi")
+
+        def toggle_dnd(self):
+            self.act("makoctl mode -t do-not-disturb")
+
+        def toggle_night(self):
+            os.makedirs(STATE, exist_ok=True)
+            on = read(f"{STATE}/nightlight") != "on"
+            open(f"{STATE}/nightlight", "w").write("on" if on else "off")
+            temp = luna_conf("NIGHT_TEMP", "4800") or "4800"
+            self.act(f"hyprctl hyprsunset temperature {temp}" if on else "hyprctl hyprsunset identity")
+
+        def toggle_mute(self):
+            self.act("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
+
+        def set_profile(self, k):
+            self.act(f"powerprofilesctl set {k}")
+
+        def _later(self, key, cmd):
+            # throttle slider commands while dragging
+            if key in self._pending:
+                GLib.source_remove(self._pending[key])
+            def fire():
+                self._pending.pop(key, None); run(cmd); return False
+            self._pending[key] = GLib.timeout_add(60, fire)
+
+        def on_vol(self, s):
+            if not self._quiet:
+                self._later("vol", f"wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ {s.get_value() / 100:.2f}")
+
+        def on_bri(self, s):
+            if not self._quiet:
+                self._later("bri", f"brightnessctl -q set {int(s.get_value())}%")
+
+    panels = {"sidebar": Sidebar(), "cc": ControlCentre()}
+
+    def command(line):
+        parts = line.split()
+        if not parts:
+            return
+        op, what = parts[0], (parts[1] if len(parts) > 1 else "")
+        if op == "reload":
+            load_css(); return
+        if op == "hide":
+            for p in panels.values(): p.close_panel()
+            return
+        p = panels.get(what)
+        if not p:
+            return
+        if op == "toggle" and p.get_visible():
+            p.close_panel(); return
+        for other in panels.values():
+            if other is not p: other.close_panel()
+        p.open_panel()
+        snap = os.environ.get("LUNA_SHELL_SNAP")          # debug: save a picture of the panel
+        if snap:
+            def shot():
+                gw = p.get_window(); w, h = gw.get_width(), gw.get_height()
+                Gdk.pixbuf_get_from_window(gw, 0, 0, w, h).savev(f"{snap}-{what}.png", "png", [], [])
+                return False
+            GLib.timeout_add(900, shot)
+
+    # FIFO: keep our own writer open so reads never hit EOF
+    if os.path.exists(FIFO):
+        os.unlink(FIFO)
+    os.mkfifo(FIFO, 0o600)
+    rfd = os.open(FIFO, os.O_RDONLY | os.O_NONBLOCK)
+    keep = os.open(FIFO, os.O_WRONLY)
+    buf = [b""]
+
+    def on_fifo(fd, cond):
+        try:
+            buf[0] += os.read(fd, 4096)
+        except BlockingIOError:
+            return True
+        while b"\n" in buf[0]:
+            line, buf[0] = buf[0].split(b"\n", 1)
+            command(line.decode(errors="ignore").strip())
+        return True
+
+    GLib.io_add_watch(rfd, GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_fifo)
+    open(PIDF, "w").write(str(os.getpid()))
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: (load_css(), True)[1])
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (Gtk.main_quit(), False)[1])
+    Gtk.main()
+    for f in (FIFO, PIDF):
+        try: os.unlink(f)
+        except OSError: pass
+    os.close(keep)
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:] or ["toggle", "sidebar"]
+    if args[0] == "daemon":
+        if alive():
+            sys.exit(0)
+        ui()
+    elif args[0] in ("toggle", "show", "hide", "reload"):
+        client(args)
+    else:
+        print(__doc__); sys.exit(1)

@@ -178,6 +178,7 @@ width=360
 icons=1
 max-icon-size=40
 default-timeout=4500
+max-history=50
 anchor=top-right
 progress-color=over #${primary}66
 on-notify=exec luna sound notify
@@ -199,6 +200,10 @@ background-color=#${primary_container}f0
 text-color=#${on_primary_container}
 format=<span size="large"><b>Рабочий стол %s</b></span>\n%b
 default-timeout=800
+on-notify=none
+
+[mode=do-not-disturb]
+invisible=1
 on-notify=none
 EOF
 
@@ -402,6 +407,7 @@ decoration = { shadow = { color = 'rgba($shadow)' } } })" >/dev/null 2>&1
     pkill -SIGUSR2 -x waybar 2>/dev/null   # reload style
     pkill -RTMIN+8 -x waybar 2>/dev/null   # refresh theme button
     pkill -RTMIN+9 -x waybar 2>/dev/null   # re-tint pinned app dots
+    luna-shell reload >/dev/null 2>&1       # side panel / control centre colours
     pkill -SIGUSR1 -x kitty  2>/dev/null   # reload colours
     makoctl reload 2>/dev/null
 
@@ -638,7 +644,9 @@ Alt + ← / → или мышь к краю — рабочие столы
 Ctrl + Alt + стрелки — двигать плитки
 Alt + T — день / ночь
 Ctrl + Alt + T или ПКМ по ☀/🌙 — темы
-Ctrl + Alt + P — быстрый / красивый режим" 2>/dev/null
+Ctrl + Alt + P — быстрый / красивый режим
+Клик по часам — календарь и уведомления
+Клик по звуку / сети — центр управления" 2>/dev/null
     touch "$flag"
 }
 

@@ -43,6 +43,7 @@ grim
 grml-zsh-config
 grub
 gsettings-desktop-schemas
+gtk-layer-shell
 hdparm
 htop
 hypridle
@@ -115,6 +116,7 @@ power-profiles-daemon
 ppp
 pptpclient
 pv
+python-gobject
 qt5-wayland
 qt6-wayland
 refind

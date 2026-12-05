@@ -43,6 +43,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hypridle")
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
     hl.exec_cmd("luna taskwatch")
+    hl.exec_cmd("luna-shell daemon")
     hl.exec_cmd("luna drawer-daemon")
     hl.exec_cmd("luna theme-daemon")
     hl.exec_cmd("luna edges")
@@ -130,6 +131,7 @@ hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },
 hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" },      blur = true })
 hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true })
+hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc)$" }, blur = true })
 
 hl.window_rule({
     name  = "suppress-maximize-events",
@@ -212,6 +214,11 @@ key("CTRL + ALT + S", hl.dsp.layout("togglesplit"))   -- rotate split ─ / │
 key("CTRL + ALT + V", hl.dsp.window.float({ action = "toggle" }))
 key("CTRL + ALT + T", hl.dsp.exec_cmd("luna theme pick"))      -- theme picker
 key("CTRL + ALT + P", hl.dsp.exec_cmd("luna perf toggle"))     -- fast / pretty mode
+-- side panel (calendar, events, notifications) and control centre
+key(mod .. " + N",      hl.dsp.exec_cmd("luna-shell toggle sidebar"))
+key(mod .. " + A",      hl.dsp.exec_cmd("luna-shell toggle cc"))
+key("CTRL + ALT + N",   hl.dsp.exec_cmd("luna-shell toggle sidebar"))
+key("CTRL + ALT + C",   hl.dsp.exec_cmd("luna-shell toggle cc"))
 key(mod .. " + SHIFT + T", hl.dsp.exec_cmd("luna theme pick"))
 
 -- mouse: drag tile to re-order / snap, right-drag to resize

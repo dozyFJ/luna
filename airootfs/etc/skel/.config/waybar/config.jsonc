@@ -67,7 +67,8 @@
         "format-ethernet": "󰈀",
         "format-disconnected": "",
         "tooltip-format": "{ifname}  {ipaddr}",
-        "tooltip-format-wifi": "{essid}  {signalStrength}%"
+        "tooltip-format-wifi": "{essid}  {signalStrength}%",
+        "on-click": "luna-shell toggle cc"
     },
 
     "pulseaudio": {
@@ -75,7 +76,8 @@
         "format-muted": "",
         "format-icons": { "default": ["", "", ""] },
         "tooltip-format": "Громкость {volume}%",
-        "on-click": "pavucontrol",
+        "on-click": "luna-shell toggle cc",
+        "on-click-right": "pavucontrol",
         "scroll-step": 5
     },
 
@@ -84,7 +86,8 @@
         "format-charging": " {icon}",
         "format-icons": ["", "", "", "", ""],
         "tooltip-format": "{capacity}%  {timeTo}",
-        "states": { "warning": 25, "critical": 10 }
+        "states": { "warning": 25, "critical": 10 },
+        "on-click": "luna-shell toggle cc"
     },
 
     "custom/theme": {
@@ -99,6 +102,7 @@
     "clock": {
         "format": "{:%H:%M\n%d.%m.%Y}",
         "justify": "center",
-        "tooltip-format": "<tt>{calendar}</tt>"
+        "tooltip": false,
+        "on-click": "luna-shell toggle sidebar"
     }
 }
