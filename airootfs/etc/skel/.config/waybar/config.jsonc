@@ -53,6 +53,7 @@
     "hyprland/language": {
         "format": "{short}",
         "format-en": "ENG",
+        "format-us": "ENG",
         "format-ru": "РУС"
     },
 
@@ -63,7 +64,7 @@
 
     "network": {
         "format-wifi": "",
-        "format-ethernet": "",
+        "format-ethernet": "󰈀",
         "format-disconnected": "",
         "tooltip-format": "{ifname}  {ipaddr}",
         "tooltip-format-wifi": "{essid}  {signalStrength}%"
