@@ -6,11 +6,13 @@ if [ -z "$WAYLAND_DISPLAY" ] && [ "$(tty)" = /dev/tty1 ]; then
     # wait (max 5 s) until the boot splash has let go of the GPU
     for _ in {1..50}; do pgrep -x plymouthd >/dev/null || break; sleep 0.1; done
 
-    # a session that dies within a few seconds means the GPU was not ready: retry
+    # Hyprland needs our VT in front (else: "CBackend::create() failed").
+    # A session that ends within 30 s was a failed start, not a logout: retry.
     for try in 1 2 3; do
+        for _ in {1..300}; do [ "$(cat /sys/class/tty/tty0/active 2>/dev/null)" = tty1 ] && break; sleep 0.1; done
         t0=$SECONDS
-        start-hyprland || Hyprland
-        (( SECONDS - t0 > 5 )) && break
+        if command -v start-hyprland >/dev/null; then start-hyprland; else Hyprland; fi
+        (( SECONDS - t0 > 30 )) && break
         sleep 1
     done
     echo

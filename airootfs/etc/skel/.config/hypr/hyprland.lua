@@ -43,6 +43,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("hypridle")
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
     hl.exec_cmd("luna taskwatch")
+    hl.exec_cmd("luna-shell avatar")     -- ~/.face for lock screen, if missing
     hl.exec_cmd("luna-shell daemon")
     hl.exec_cmd("luna theme-daemon")
     hl.exec_cmd("luna edges")
@@ -99,7 +100,7 @@ hl.config({
     },
 
     input = {
-        kb_layout  = "us,ru",
+        kb_layout  = (readline(home .. "/.config/luna/kb") or ""):match("^[a-z,]+$") or "us,ru",
         kb_options = "grp:alt_shift_toggle",
         follow_mouse = 1,
         touchpad = { natural_scroll = true },

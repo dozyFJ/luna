@@ -14,7 +14,7 @@
     "modules-center": ["image#start", "custom/search",
                        "image#pin-thunar", "image#pin-firefox", "image#pin-kitty",
                        "wlr/taskbar"],
-    "modules-right": ["tray", "hyprland/language", "group/status", "custom/theme", "clock"],
+    "modules-right": ["tray", "custom/kbd", "group/status", "custom/theme", "clock"],
 
     "image#start": {
         "path": "/usr/share/luna/start.svg",
@@ -50,11 +50,10 @@
 
     "tray": { "spacing": 10, "icon-size": 16 },
 
-    "hyprland/language": {
-        "format": "{short}",
-        "format-en": "ENG",
-        "format-us": "ENG",
-        "format-ru": "РУС"
+    "custom/kbd": {
+        "exec": "luna-shell kbd",
+        "return-type": "json",
+        "on-click": "hyprctl switchxkblayout all next"
     },
 
     "group/status": {

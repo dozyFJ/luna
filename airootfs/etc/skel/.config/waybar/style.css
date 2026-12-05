@@ -24,7 +24,7 @@ tooltip {
 
 /* shared M3 tile: rounded, soft state layer on hover */
 #image, #custom-search, #taskbar button, #workspaces button,
-#tray, #language, #status, #custom-theme, #clock {
+#tray, #custom-kbd, #status, #custom-theme, #clock {
     border-radius: 16px;
     margin: 5px 2px;
     transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1),
@@ -32,7 +32,7 @@ tooltip {
 }
 
 #image { padding: 0 7px; }
-#image:hover, #taskbar button:hover, #language:hover,
+#image:hover, #taskbar button:hover, #custom-kbd:hover,
 #status:hover, #clock:hover {
     background: alpha(@primary, 0.16);
 }
@@ -74,7 +74,7 @@ tooltip {
 }
 
 /* right side */
-#tray, #language { padding: 0 12px; }
+#tray, #custom-kbd { padding: 0 12px; }
 #status { padding: 0 6px; }
 #network, #pulseaudio, #battery { padding: 0 7px; }
 #pulseaudio.muted { color: @outline; }

@@ -1,0 +1,2 @@
+# profiles created in LUNA setup are administrators (password required)
+%wheel ALL=(ALL:ALL) ALL

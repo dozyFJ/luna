@@ -1,0 +1,12 @@
+# LUNA: greetd with the LUNA sign-in screen (luna-greeter in cage)
+[terminal]
+vt = 1
+
+[default_session]
+command = "cage -s -d -- /usr/local/bin/luna-greeter"
+user = "greeter"
+
+# live ISO: sign the live user in automatically on first start
+[initial_session]
+command = "/usr/local/bin/luna-session"
+user = "luna"

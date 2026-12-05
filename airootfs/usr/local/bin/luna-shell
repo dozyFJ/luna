@@ -224,6 +224,7 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 .approw.first { background-color: alpha(@primary, 0.14); }
 .letter { font-size: 13px; font-weight: 600; color: @primary; margin: 10px 12px 2px 12px; }
 .startfoot { background-color: alpha(@surface_container_high, 0.75); border-radius: 22px; padding: 8px 8px 8px 10px; }
+.pill-flat { padding: 4px 14px 4px 4px; border-radius: 22px; }
 .avatar { background-color: @primary_container; color: @on_primary_container; border-radius: 99px;
           min-width: 34px; min-height: 34px; font-weight: 600; font-size: 15px; }
 menu { background-color: @surface_container_high; border-radius: 14px; padding: 6px; }
@@ -649,7 +650,7 @@ undershoot, overshoot { background: none; }
     PINS, RECENT = f"{STATE}/start-pins.json", f"{STATE}/start-recent.json"
     DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "thunar.desktop", "org.pulseaudio.pavucontrol.desktop",
                     "pavucontrol.desktop", "nwg-look.desktop", "btop.desktop", "htop.desktop", "nvim.desktop",
-                    "vim.desktop", "thunar-settings.desktop", "xfce4-about.desktop"]
+                    "vim.desktop"]
 
     def jload(path, default):
         try:
@@ -738,12 +739,69 @@ undershoot, overshoot { background: none; }
                 name = (pw.pw_gecos.split(",")[0] or pw.pw_name)
             except Exception:
                 name = os.environ.get("USER", "luna")
-            av = L(name[:1].upper(), ("avatar",), 0.5)
-            foot.pack_start(av, False, False, 0)
-            foot.pack_start(L(name, ("title",)), True, True, 0)
+            # profiles (Windows: click your picture → switch user / lock / sign out)
+            self.prof_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self.prof_box.get_style_context().add_class("section")
+            self.card.pack_start(self.prof_box, False, False, 0)
+            me = Gtk.Box(spacing=10)
+            me.pack_start(self.face_widget(os.environ.get("USER", ""), name, 34), False, False, 0)
+            me.pack_start(L(name, ("title",)), False, False, 0)
+            foot.pack_start(B(me, ("pill-flat",), self.toggle_profiles, "Профили"), False, False, 0)
+            foot.pack_start(Gtk.Box(), True, True, 0)
             foot.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-shell show cc"), "Центр управления"), False, False, 0)
             foot.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
             self.card.pack_start(foot, False, False, 0)
+
+        # profiles
+        def face_widget(self, login, name, size):
+            path = next((f for f in (f"/var/lib/luna/avatars/{login}.png", os.path.expanduser("~/.face")
+                                     if login == os.environ.get("USER") else "")
+                         if f and os.access(f, os.R_OK)), None)
+            if path:
+                try:
+                    from gi.repository import GdkPixbuf
+                    img = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True))
+                    return img
+                except GLib.Error:
+                    pass
+            lab = L(name[:1].upper(), ("avatar",), 0.5); lab.set_size_request(size, size)
+            return lab
+
+        def toggle_profiles(self):
+            if self.prof_box.get_visible():
+                self.prof_box.hide(); return
+            self.power_row.hide()
+            clear(self.prof_box)
+            me = os.environ.get("USER", "")
+            self.prof_box.pack_start(L("Профили", ("muted", "small")), False, False, 2)
+            others = [p for p in profiles() if p["login"] != me]
+            for p in others:
+                r = Gtk.Box(spacing=12)
+                r.pack_start(self.face_widget(p["login"], p["name"], 30), False, False, 0)
+                r.pack_start(L(p["name"]), True, True, 0)
+                r.pack_end(L("Сменить", ("muted", "small")), False, False, 0)
+                self.prof_box.pack_start(B(r, ("approw",), lambda l=p["login"]: self.switch_to(l)), False, False, 0)
+            if not others:
+                self.prof_box.pack_start(L("Других профилей нет. Добавить: «Первая настройка LUNA».",
+                                           ("muted", "small"), 0.0, True), False, False, 2)
+            acts = Gtk.Box(spacing=8, homogeneous=True)
+            for icon, text, cb in ((I["lock"], "Заблокировать", lambda: self.do("hyprlock")),
+                                   (I["logout"], "Сменить пользователя", lambda: self.switch_to(""))):
+                bx = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+                bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text, ("small",)), False, False, 0)
+                acts.pack_start(B(bx, ("tile",), cb), True, True, 0)
+            self.prof_box.pack_start(acts, False, False, 4)
+            self.prof_box.show_all()
+
+        def switch_to(self, login):
+            # tell the sign-in screen which profile to preselect, then end this session
+            try:
+                if login and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login):
+                    fd = os.open("/tmp/luna-greeter-select", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+                    os.write(fd, login.encode()); os.close(fd)
+            except OSError:
+                pass
+            self.do("hyprctl dispatch 'hl.dsp.exit()'")
 
         # data
         def load_apps(self):
@@ -845,6 +903,7 @@ undershoot, overshoot { background: none; }
             self.stack.set_visible_child_name("all")
 
         def toggle_power(self):
+            self.prof_box.hide()
             self.power_row.set_visible(not self.power_row.get_visible())
 
         def matches(self, q):
@@ -906,7 +965,7 @@ undershoot, overshoot { background: none; }
             self.draw_home()
 
         def after_show(self):
-            self.power_row.hide()
+            self.power_row.hide(); self.prof_box.hide()
             self.search.grab_focus()
 
     panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start()}
@@ -970,8 +1029,94 @@ undershoot, overshoot { background: none; }
     os.close(keep)
 
 
+AVATAR_COLORS = ["4FC3F0", "B39DDB", "F48FB1", "80CBC4", "FFCC80", "C5E1A5"]
+
+
+def avatar_png(out, name, color="4FC3F0", size=256):
+    """Round avatar: tinted disc, initial, ring in the profile colour (≈ ~/.face)."""
+    import cairo
+    r, g, b = (int(color[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    s = cairo.ImageSurface(cairo.FORMAT_ARGB32, size, size)
+    cr = cairo.Context(s)
+    c = size / 2
+    cr.arc(c, c, c - 2, 0, 6.2832); cr.set_source_rgb(r * 0.28, g * 0.28, b * 0.32); cr.fill()
+    cr.arc(c, c, c - size * 0.035, 0, 6.2832); cr.set_line_width(size * 0.05)
+    cr.set_source_rgb(r, g, b); cr.stroke()
+    letter = (name.strip()[:1] or "?").upper()
+    cr.select_font_face("Roboto", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.set_font_size(size * 0.44)
+    ext = cr.text_extents(letter)
+    cr.move_to(c - ext.x_advance / 2, c - (ext.y_bearing + ext.height / 2))
+    cr.set_source_rgb(min(1, r * 0.35 + 0.65), min(1, g * 0.35 + 0.65), min(1, b * 0.35 + 0.65))
+    cr.show_text(letter)
+    s.write_to_png(out)
+
+
+def profiles():
+    """Local human accounts: login, display name, avatar path."""
+    import pwd
+    out = []
+    for p in pwd.getpwall():
+        if 1000 <= p.pw_uid < 60000 and not p.pw_shell.endswith(("nologin", "false")):
+            face = next((f for f in (f"/var/lib/luna/avatars/{p.pw_name}.png", f"{p.pw_dir}/.face")
+                         if os.access(f, os.R_OK)), None)
+            out.append(dict(login=p.pw_name, name=p.pw_gecos.split(",")[0] or p.pw_name, face=face))
+    return sorted(out, key=lambda x: x["name"].casefold())
+
+
+def kbd():
+    """Waybar module: current keyboard layout as ENG / РУС, follows Hyprland events."""
+    import socket
+    names = {"ru": "РУС", "us": "ENG", "en": "ENG", "ua": "УКР", "de": "DEU", "by": "БЕЛ", "kz": "ҚАЗ"}
+
+    def show(keymap):
+        k = keymap.lower()
+        lab = next((v for key, v in (("russian", "РУС"), ("english", "ENG"), ("ukrainian", "УКР"),
+                                      ("german", "DEU"), ("belarusian", "БЕЛ"), ("kazakh", "ҚАЗ")) if key in k),
+                   names.get(k[:2], keymap[:3].upper()))
+        print(json.dumps({"text": lab, "tooltip": keymap, "class": lab.lower()}), flush=True)
+
+    def current():
+        try:
+            devs = json.loads(sh("hyprctl devices -j") or "{}").get("keyboards", [])
+            main = next((d for d in devs if d.get("main")), devs[0] if devs else {})
+            return main.get("active_keymap", "")
+        except ValueError:
+            return ""
+
+    show(current() or "English (US)")
+    path = f"{RUN}/hypr/{os.environ.get('HYPRLAND_INSTANCE_SIGNATURE', '')}/.socket2.sock"
+    while True:
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.connect(path)
+            buf = b""
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                buf += data
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    if line.startswith(b"activelayout>>"):
+                        show(line.decode(errors="ignore").split(">>", 1)[1].rsplit(",", 1)[-1])
+        except OSError:
+            pass
+        time.sleep(2)
+
+
 if __name__ == "__main__":
     args = sys.argv[1:] or ["toggle", "sidebar"]
+    if args[0] == "kbd":
+        kbd(); sys.exit(0)
+    if args[0] == "avatar":     # luna-shell avatar [OUT] [NAME] [COLOR]; default ~/.face, only if missing
+        import pwd
+        me = pwd.getpwuid(os.getuid())
+        out = args[1] if len(args) > 1 else os.path.expanduser("~/.face")
+        if len(args) == 1 and os.path.exists(out):
+            sys.exit(0)
+        name = args[2] if len(args) > 2 else (me.pw_gecos.split(",")[0] or me.pw_name)
+        color = args[3] if len(args) > 3 and re.fullmatch(r"[0-9A-Fa-f]{6}", args[3]) else AVATAR_COLORS[0]
+        avatar_png(out, name, color); sys.exit(0)
     if args[0] == "daemon":
         if alive():
             sys.exit(0)

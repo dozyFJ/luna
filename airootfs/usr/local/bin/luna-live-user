@@ -12,3 +12,9 @@ for g in wheel video input audio render; do
 done
 IFS=, ; useradd -m -G "${groups[*]}" -s /usr/bin/zsh -c "LUNA" luna; unset IFS
 passwd -d luna >/dev/null
+# profile picture for the sign-in screen, lock screen and Start menu
+mkdir -p /var/lib/luna/avatars
+luna-shell avatar /var/lib/luna/avatars/luna.png LUNA 4FC3F0 2>/dev/null || true
+echo '{"color": "4FC3F0"}' > /var/lib/luna/avatars/luna.json
+chmod 755 /var/lib/luna /var/lib/luna/avatars; chmod 644 /var/lib/luna/avatars/*
+install -o luna -g luna -m 0644 /var/lib/luna/avatars/luna.png /home/luna/.face 2>/dev/null || true

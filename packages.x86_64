@@ -12,6 +12,7 @@ bind
 bolt
 brightnessctl
 btrfs-progs
+cage
 cryptsetup
 darkhttpd
 dconf
@@ -39,6 +40,7 @@ git
 gpart
 gpm
 gptfdisk
+greetd
 grim
 grml-zsh-config
 grub
@@ -116,6 +118,7 @@ power-profiles-daemon
 ppp
 pptpclient
 pv
+python-cairo
 python-gobject
 qt5-wayland
 qt6-wayland

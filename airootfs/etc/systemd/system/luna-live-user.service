@@ -1,7 +1,7 @@
 [Unit]
 Description=Create LUNA live user
 After=systemd-sysusers.service systemd-tmpfiles-setup.service
-Before=getty@tty1.service systemd-user-sessions.service
+Before=getty@tty1.service greetd.service systemd-user-sessions.service
 
 [Service]
 Type=oneshot

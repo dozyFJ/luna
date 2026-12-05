@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""luna-greeter — LUNA sign-in screen for greetd (runs in cage as user `greeter`).
+
+Clock, ocean wave, profiles as outlined circles (bottom left, like Windows),
+the chosen profile in the middle with its password field, power at bottom right.
+Passwords go straight to greetd (PAM); this program never checks them itself.
+Without $GREETD_SOCK it runs as a demo (any password is accepted).
+"""
+import datetime, json, math, os, pwd, re, socket, struct, subprocess, sys, threading, time
+
+SESSION = ["/usr/local/bin/luna-session"]
+PALETTE = "/usr/share/luna/themes/ocean.palette"
+PRESELECT = "/tmp/luna-greeter-select"
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+          "сентября", "октября", "ноября", "декабря"]
+DAYS = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
+G = dict(power="", reboot="", right="")
+
+
+def palette():
+    d = dict(surface_container="1B2023", surface_container_high="262B2E", on_surface="DFE3E7",
+             on_surface_variant="BDC8CF", primary="90DCFF", on_primary="003546",
+             primary_container="4FC3F0", error="FFB4AB")
+    try:
+        for tok in open(PALETTE).read().split():
+            if tok.startswith("night_") and "=" in tok:
+                k, v = tok[6:].split("=", 1); d[k] = v
+    except OSError:
+        pass
+    return d
+
+
+def profiles():
+    out = []
+    for p in pwd.getpwall():
+        if 1000 <= p.pw_uid < 60000 and not p.pw_shell.endswith(("nologin", "false")):
+            face = next((f for f in (f"/var/lib/luna/avatars/{p.pw_name}.png", f"{p.pw_dir}/.face")
+                         if os.access(f, os.R_OK)), None)
+            color = "4FC3F0"
+            for meta in (f"/var/lib/luna/avatars/{p.pw_name}.json", f"{p.pw_dir}/.config/luna/profile.json"):
+                try:
+                    color = json.load(open(meta)).get("color", color); break
+                except (OSError, ValueError):
+                    pass
+            out.append(dict(login=p.pw_name, name=p.pw_gecos.split(",")[0] or p.pw_name, face=face, color=color))
+    return sorted(out, key=lambda x: x["name"].casefold())
+
+
+class Greetd:
+    def __init__(self, path):
+        self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); self.s.connect(path)
+
+    def call(self, obj):
+        data = json.dumps(obj).encode()
+        self.s.sendall(struct.pack("=I", len(data)) + data)
+        n = struct.unpack("=I", self._recv(4))[0]
+        return json.loads(self._recv(n))
+
+    def _recv(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.s.recv(n - len(buf))
+            if not chunk: raise OSError("greetd closed the socket")
+            buf += chunk
+        return buf
+
+
+def login(user, password):
+    """Returns '' on success, otherwise an error text."""
+    path = os.environ.get("GREETD_SOCK")
+    if not path:
+        time.sleep(0.6); return ""
+    try:
+        g = Greetd(path)
+        r = g.call({"type": "create_session", "username": user})
+        secrets = 0
+        while True:
+            t = r.get("type")
+            if t == "auth_message":
+                if r.get("auth_message_type") in ("secret", "visible"):
+                    secrets += 1
+                    if secrets > 1:
+                        g.call({"type": "cancel_session"}); return "Неверный пароль"
+                    r = g.call({"type": "post_auth_message_response", "response": password})
+                else:
+                    r = g.call({"type": "post_auth_message_response", "response": None})
+            elif t == "success":
+                r = g.call({"type": "start_session", "cmd": SESSION, "env": []})
+                if r.get("type") == "success": return ""
+                return r.get("description", "Не удалось запустить сеанс")
+            else:
+                g.call({"type": "cancel_session"})
+                return "Неверный пароль" if r.get("error_type") == "auth_error" else r.get("description", "Ошибка входа")
+    except OSError as e:
+        return f"greetd: {e}"
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk, GLib, GdkPixbuf
+    import cairo
+
+    P = palette()
+    rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    css = "".join(f"@define-color {k} #{v};" for k, v in P.items()) + """
+* { font-family: Roboto, "Symbols Nerd Font", sans-serif; }
+window { background-color: #1B3440; }
+label { color: white; }
+.time { font-size: 104px; font-weight: 300; }
+.date { font-size: 19px; color: alpha(white, 0.78); }
+.who { font-size: 24px; font-weight: 500; }
+.hint { font-size: 12px; color: alpha(white, 0.5); }
+.err { font-size: 13px; color: @error; }
+entry { background-color: alpha(#14181C, 0.55); color: white; border: 2px solid alpha(white, 0.18);
+        border-radius: 26px; min-height: 48px; padding: 0 18px; box-shadow: none; background-image: none;
+        caret-color: @primary; font-size: 15px; }
+entry:focus { border-color: @primary; }
+button { background-image: none; background-color: transparent; border: none; box-shadow: none; text-shadow: none;
+         border-radius: 22px; padding: 6px 12px; color: white; }
+button:hover { background-color: alpha(white, 0.10); }
+button label { color: inherit; }
+.go { min-width: 48px; min-height: 48px; padding: 0; border-radius: 99px; background-color: @primary; color: @on_primary; }
+.go:hover { background-color: shade(@primary, 1.08); }
+.prof { padding: 6px 14px 6px 6px; border-radius: 34px; }
+.prof.sel { background-color: alpha(white, 0.14); }
+.prof label { font-size: 14px; }
+.pw { font-size: 18px; min-width: 44px; min-height: 44px; padding: 0; border-radius: 99px;
+      background-color: alpha(#14181C, 0.45); }
+"""
+    prov = Gtk.CssProvider(); prov.load_from_data(css.encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+    def L(text="", c=(), x=0.5):
+        lab = Gtk.Label(label=text, xalign=x)
+        for n in c: lab.get_style_context().add_class(n)
+        return lab
+
+    users = profiles() or [dict(login="luna", name="LUNA", face=None, color="4FC3F0")]
+    sel = [0]
+    try:
+        want = open(PRESELECT).read().strip()
+        sel[0] = next(i for i, u in enumerate(users) if u["login"] == want)
+    except (OSError, StopIteration):
+        last = "/var/cache/luna-greeter/last"
+        try:
+            want = open(last).read().strip()
+            sel[0] = next(i for i, u in enumerate(users) if u["login"] == want)
+        except (OSError, StopIteration):
+            pass
+
+    faces = {}
+
+    def face(u, size):
+        key = (u["login"], size)
+        if key not in faces:
+            pb = None
+            if u["face"]:
+                try: pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(u["face"], size, size, False)
+                except GLib.Error: pb = None
+            faces[key] = pb
+        return faces[key]
+
+    def avatar(u, size, ring=True):
+        a = Gtk.DrawingArea(); a.set_size_request(size, size)
+
+        def draw(w, cr):
+            c = size / 2; r, g, b = rgb(u.get("color") or "4FC3F0")
+            pad = 5 if ring else 0
+            cr.save(); cr.arc(c, c, c - pad, 0, 2 * math.pi); cr.clip()
+            pb = face(u, size - 2 * pad)
+            if pb:
+                Gdk.cairo_set_source_pixbuf(cr, pb, pad, pad); cr.paint()
+            else:
+                cr.set_source_rgb(r * .28, g * .28, b * .32); cr.paint()
+                cr.select_font_face("Roboto", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                cr.set_font_size(size * 0.42); t = u["name"][:1].upper(); e = cr.text_extents(t)
+                cr.move_to(c - e.x_advance / 2, c - (e.y_bearing + e.height / 2))
+                cr.set_source_rgb(min(1, r * .35 + .65), min(1, g * .35 + .65), min(1, b * .35 + .65)); cr.show_text(t)
+            cr.restore()
+            if ring:
+                cr.arc(c, c, c - 1.6, 0, 2 * math.pi); cr.set_line_width(3)
+                cr.set_source_rgb(r, g, b); cr.stroke()
+            return False
+        a.connect("draw", draw)
+        return a
+
+    win = Gtk.Window(title="LUNA")
+    win.set_default_size(1280, 800)
+    over = Gtk.Overlay(); win.add(over)
+
+    # ocean background
+    t0 = time.monotonic()
+    bg = Gtk.DrawingArea()
+
+    def draw_bg(w, cr):
+        W, H = w.get_allocated_width(), w.get_allocated_height(); t = time.monotonic() - t0
+        g = cairo.LinearGradient(0, 0, 0, H)
+        g.add_color_stop_rgb(0, 0.1059, 0.2039, 0.2431); g.add_color_stop_rgb(1, 0.1961, 0.4549, 0.5569)
+        cr.set_source(g); cr.paint()
+        pr = rgb(P["primary_container"]); base = H * 0.74
+        for k, (amp, per, spd, al, ph) in enumerate(((20, 1.0, 0.9, 0.28, 0.0), (14, 0.7, -1.3, 0.2, 2.1))):
+            pts = [(x, base + k * 16 + amp * math.sin(2 * math.pi * x / (W * per) + t * spd * 0.6 + ph))
+                   for x in range(0, W + 9, 8)]
+            cr.move_to(0, H)
+            for p in pts: cr.line_to(*p)
+            cr.line_to(W, H); cr.close_path(); cr.set_source_rgba(*pr, al); cr.fill()
+            cr.move_to(*pts[0])
+            for p in pts[1:]: cr.line_to(*p)
+            cr.set_line_width(2); cr.set_source_rgba(*(pr if k == 0 else (0.85, 0.9, 0.95)), 0.7 if k == 0 else 0.45)
+            cr.stroke()
+        return False
+    bg.connect("draw", draw_bg)
+    GLib.timeout_add(50, lambda: (bg.queue_draw(), True)[1])
+    over.add(bg)
+
+    # clock
+    clock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
+    clock.set_margin_top(70)
+    tl = L("", ("time",)); dl = L("", ("date",))
+    clock.pack_start(tl, False, False, 0); clock.pack_start(dl, False, False, 0)
+    over.add_overlay(clock)
+
+    def tick():
+        n = datetime.datetime.now()
+        tl.set_text(n.strftime("%H:%M")); dl.set_text(f"{DAYS[n.weekday()]}, {n.day} {MONTHS[n.month - 1]}")
+        return True
+    tick(); GLib.timeout_add_seconds(1, tick)
+
+    # chosen profile + password
+    mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    mid.set_margin_top(150)
+    av_holder = Gtk.Box(halign=Gtk.Align.CENTER)
+    who = L("", ("who",))
+    row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+    pw = Gtk.Entry(placeholder_text="Пароль", visibility=False); pw.set_size_request(300, -1)
+    go = Gtk.Button(); go.add(L(G["right"])); go.get_style_context().add_class("go")
+    row.pack_start(pw, False, False, 0); row.pack_start(go, False, False, 0)
+    msg = L("", ("err",)); hint = L("Enter — войти", ("hint",))
+    for w in (av_holder, who, row, msg, hint): mid.pack_start(w, False, False, 0)
+    over.add_overlay(mid)
+
+    # profiles, bottom left
+    plist = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.START, valign=Gtk.Align.END)
+    plist.set_margin_start(28); plist.set_margin_bottom(28)
+    over.add_overlay(plist)
+
+    # power, bottom right
+    pwr = Gtk.Box(spacing=10, halign=Gtk.Align.END, valign=Gtk.Align.END)
+    pwr.set_margin_end(28); pwr.set_margin_bottom(28)
+    for ic, tip, cmd in ((G["reboot"], "Перезагрузка", "systemctl reboot"), (G["power"], "Выключить", "systemctl poweroff")):
+        b = Gtk.Button(); b.add(L(ic)); b.get_style_context().add_class("pw"); b.set_tooltip_text(tip)
+        b.connect("clicked", lambda _b, c=cmd: subprocess.Popen(c.split())); pwr.pack_start(b, False, False, 0)
+    over.add_overlay(pwr)
+
+    def show():
+        u = users[sel[0]]
+        for ch in av_holder.get_children(): av_holder.remove(ch)
+        av_holder.pack_start(avatar(u, 136), False, False, 0)
+        who.set_text(u["name"]); msg.set_text(""); pw.set_text("")
+        for ch in plist.get_children(): plist.remove(ch)
+        if len(users) > 1:
+            for i, x in enumerate(users):
+                b = Gtk.Button(); b.get_style_context().add_class("prof")
+                if i == sel[0]: b.get_style_context().add_class("sel")
+                r = Gtk.Box(spacing=12); r.pack_start(avatar(x, 52), False, False, 0)
+                r.pack_start(L(x["name"], (), 0.0), False, False, 0); b.add(r)
+                b.connect("clicked", lambda _b, i=i: (sel.__setitem__(0, i), show()))
+                plist.pack_start(b, False, False, 0)
+        win.show_all(); pw.grab_focus()
+
+    busy = [False]
+
+    def submit(*_):
+        if busy[0]: return
+        busy[0] = True; pw.set_sensitive(False); msg.set_text("")
+        u = users[sel[0]]; secret = pw.get_text()
+
+        def work():
+            e = login(u["login"], secret)
+            GLib.idle_add(done, e, u)
+        threading.Thread(target=work, daemon=True).start()
+
+    def done(e, u):
+        busy[0] = False; pw.set_sensitive(True)
+        if not e:
+            try: open("/var/cache/luna-greeter/last", "w").write(u["login"])
+            except OSError: pass
+            if os.environ.get("GREETD_SOCK"): Gtk.main_quit()
+            else: msg.set_text("демо: вход выполнен")
+        else:
+            msg.set_text(e); pw.set_text(""); pw.grab_focus()
+        return False
+
+    pw.connect("activate", submit); go.connect("clicked", submit)
+    win.connect("destroy", Gtk.main_quit)
+    win.connect("key-press-event", lambda w, ev: (pw.set_text(""), True)[1] if ev.keyval == Gdk.KEY_Escape else False)
+    show()
+    if not os.environ.get("GREETD_SOCK"):
+        snap = os.environ.get("LUNA_GREETER_SNAP")
+        if snap:
+            def shoot():
+                gw = win.get_window(); pb = Gdk.pixbuf_get_from_window(gw, 0, 0, gw.get_width(), gw.get_height())
+                if pb: pb.savev(snap, "png", [], [])
+                Gtk.main_quit(); return False
+            GLib.timeout_add(2500, shoot)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

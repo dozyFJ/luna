@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""luna-setup-apply — root side of LUNA first-run setup.
+
+Reads one JSON object on stdin (never argv: the password must not show up in `ps`):
+  {"lang","tz","layouts","name","login","password","color"}
+Every field is checked against a fixed list or a strict pattern before use.
+"""
+import json, os, pwd, re, subprocess, sys
+
+LANGS = {"ru_RU.UTF-8", "en_US.UTF-8", "uk_UA.UTF-8"}
+LAYOUTS = {"us", "ru", "ua"}
+GROUPS = ["wheel", "video", "input", "audio", "render"]
+
+
+def die(msg):
+    print(msg, file=sys.stderr); sys.exit(1)
+
+
+def run(*cmd, data=None):
+    r = subprocess.run(list(cmd), input=data, capture_output=True, text=True)
+    if r.returncode:
+        die(f"{cmd[0]}: {r.stderr.strip()[:200]}")
+
+
+if os.geteuid() != 0:
+    die("must run as root")
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    die("bad input")
+
+lang, tz, layouts = d.get("lang"), d.get("tz", ""), d.get("layouts") or ["us"]
+name, login, password, color = d.get("name", "").strip(), d.get("login", ""), d.get("password", ""), d.get("color", "")
+
+if lang not in LANGS: die("unknown language")
+if not re.fullmatch(r"[A-Za-z]+(/[A-Za-z0-9_+-]+){0,2}", tz) or not os.path.isfile(f"/usr/share/zoneinfo/{tz}"):
+    die("unknown time zone")
+if not isinstance(layouts, list) or not set(layouts) <= LAYOUTS or "us" not in layouts: die("bad layouts")
+if not name or len(name) > 64 or re.search(r"[:,\n\r\x00]", name): die("bad name")
+if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", login): die("bad login")
+try:
+    pwd.getpwnam(login); die(f"user {login} exists")
+except KeyError:
+    pass
+if len(password) < 4 or "\n" in password or "\x00" in password: die("bad password")
+if not re.fullmatch(r"[0-9A-Fa-f]{6}", color): die("bad colour")
+
+# region
+lg = open("/etc/locale.gen").read()
+if not re.search(rf"^{re.escape(lang)} UTF-8", lg, re.M):
+    lg = re.sub(rf"^#\s*{re.escape(lang)} UTF-8", f"{lang} UTF-8", lg, flags=re.M)
+    open("/etc/locale.gen", "w").write(lg)
+    run("locale-gen")
+open("/etc/locale.conf", "w").write(f"LANG={lang}\n")
+run("ln", "-sf", f"/usr/share/zoneinfo/{tz}", "/etc/localtime")
+kb = ",".join(["us"] + [l for l in ("ru", "ua") if l in layouts])
+open("/etc/vconsole.conf", "w").write("KEYMAP=" + ("ru" if "ru" in layouts else "us") + "\nFONT=cyr-sun16\n")
+
+# profile
+groups = [g for g in GROUPS if subprocess.run(["getent", "group", g], capture_output=True).returncode == 0]
+run("useradd", "-m", "-G", ",".join(groups), "-s", "/usr/bin/zsh", "-c", name, login)
+run("chpasswd", data=f"{login}:{password}\n")
+u = pwd.getpwnam(login)
+cfg = f"{u.pw_dir}/.config/luna"
+os.makedirs(cfg, exist_ok=True)
+open(f"{cfg}/kb", "w").write(kb + "\n")
+open(f"{cfg}/profile.json", "w").write(json.dumps({"color": color}) + "\n")
+os.makedirs("/var/lib/luna/avatars", exist_ok=True)
+face = f"/var/lib/luna/avatars/{login}.png"
+run("/usr/local/bin/luna-shell", "avatar", face, name, color)
+os.chmod(face, 0o644)
+open(f"/var/lib/luna/avatars/{login}.json", "w").write(json.dumps({"color": color}) + "\n")
+run("install", "-m", "0644", face, f"{u.pw_dir}/.face")
+run("chown", "-R", f"{u.pw_uid}:{u.pw_gid}", f"{u.pw_dir}/.config", f"{u.pw_dir}/.face")
+
+open("/var/lib/luna/oobe-done", "w").write(login + "\n")
+print("ok")
