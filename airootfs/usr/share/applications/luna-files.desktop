@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=Файлы
+Name[en]=Files
+GenericName=Проводник
+Comment=Папки, диски, недавние файлы и корзина
+Icon=system-file-manager
+Exec=luna-files %U
+Terminal=false
+StartupNotify=true
+StartupWMClass=luna-files
+MimeType=inode/directory;
+Categories=System;FileTools;FileManager;Utility;Core;GTK;
+Keywords=файлы;проводник;папки;files;explorer;folder;
+Actions=new-window;trash;
+
+[Desktop Action new-window]
+Name=Новое окно
+Exec=luna-files
+
+[Desktop Action trash]
+Name=Корзина
+Exec=luna-files trash:///

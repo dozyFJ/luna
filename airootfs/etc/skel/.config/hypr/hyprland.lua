@@ -22,7 +22,7 @@ local k = lite and 0.6 or 1          -- animation time factor
 
 local terminal = "kitty -1"          -- single instance: new windows open instantly
 local launcher = "fuzzel"
-local files    = "thunar"
+local files    = "luna-files"
 local browser  = "firefox"
 
 -- the taskbar (Waybar) reserves its own 48 px at the bottom
@@ -132,7 +132,7 @@ hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" 
 hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true })
 -- notification island drops in from the top edge
-hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide top" })
+hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide bottom" })
 hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start)$" }, blur = true })
 
 hl.window_rule({

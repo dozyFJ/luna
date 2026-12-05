@@ -46,6 +46,7 @@ grml-zsh-config
 grub
 gsettings-desktop-schemas
 gtk-layer-shell
+gvfs
 hdparm
 htop
 hypridle
@@ -150,6 +151,7 @@ ttf-nerd-fonts-symbols
 ttf-nunito
 ttf-roboto
 udftools
+udisks2
 usbmuxd
 usbutils
 vim

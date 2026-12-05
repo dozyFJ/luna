@@ -32,7 +32,7 @@ I = dict(wifi="", eth="\U000f0200", bell_off="", bulb="", moon="", s
          bolt="", music="", vol="", mute="", cam="", lock="",
          power="", reboot="", logout="", left="", right="", close="",
          plus="", leaf="", gauge="", rocket="", batt="", plug="",
-         bell="", trash="", cal="", gear="")
+         bell="", trash="", cal="", gear="", copy="")
 
 
 # ── helpers ──────────────────────────────────────────────
@@ -652,7 +652,7 @@ undershoot, overshoot { background: none; }
 
     # ── Start menu: search, pinned grid, all apps, recent, user + power ──
     PINS, RECENT = f"{STATE}/start-pins.json", f"{STATE}/start-recent.json"
-    DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "thunar.desktop", "org.pulseaudio.pavucontrol.desktop",
+    DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "luna-files.desktop", "org.pulseaudio.pavucontrol.desktop",
                     "pavucontrol.desktop", "nwg-look.desktop", "btop.desktop", "htop.desktop", "nvim.desktop",
                     "vim.desktop"]
 
@@ -675,7 +675,7 @@ undershoot, overshoot { background: none; }
     class Start(Panel):
         def __init__(self):
             super().__init__("start", Gtk.Align.CENTER, Gtk.Align.END, 640)
-            self.card.set_margin_bottom(72)                 # sits just above the taskbar
+            self.card.set_margin_bottom(0 if os.environ.get("LUNA_ISLAND", "1") != "0" else 60)  # above the island
             self.card.get_style_context().add_class("startcard")
             self.apps, self.by_id = [], {}
 
@@ -972,12 +972,13 @@ undershoot, overshoot { background: none; }
             self.power_row.hide(); self.prof_box.hide()
             self.search.grab_focus()
 
-    # ── Dynamic Island: black pill at the top centre that morphs for events ──
+    # ── Dynamic Island: black pill at the bottom centre, above the taskbar, that morphs for events ──
     from gi.repository import Pango, PangoCairo
     import cairo
 
     class Island(Gtk.Window):
         SW, SH = 640, 120                       # surface; only the pill takes input
+        GAP = 8                                 # px between taskbar and pill
         SIZES = {"idle": (112, 30), "media": (270, 34), "osd": (310, 44), "notify": (470, 84)}
 
         def __init__(self):
@@ -986,9 +987,12 @@ undershoot, overshoot { background: none; }
             if vis: self.set_visual(vis)
             self.set_app_paintable(True)
             LS.init_for_window(self); LS.set_namespace(self, "luna-island")
-            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_anchor(self, LS.Edge.TOP, True)
-            LS.set_margin(self, LS.Edge.TOP, 6); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
-            LS.set_exclusive_zone(self, 0)
+            # bottom centre, right above the taskbar; it reserves its idle height so windows
+            # stop above it and panels (Start) open above it. Overlay layers are arranged after
+            # Waybar (top layer), so the reserved strip always stacks on top of the taskbar.
+            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_anchor(self, LS.Edge.BOTTOM, True)
+            LS.set_margin(self, LS.Edge.BOTTOM, self.GAP); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            LS.set_exclusive_zone(self, self.SIZES["idle"][1])
             self.set_size_request(self.SW, self.SH)
             self.da = Gtk.DrawingArea(); self.add(self.da)
             self.da.connect("draw", self.draw)
@@ -1052,6 +1056,13 @@ undershoot, overshoot { background: none; }
                 self.queue.insert(0, self.content)      # come back to it after the OSD
             self.mode, self.content, self.until = "osd", (kind, val, muted), time.monotonic() + 1.5
 
+        def progress(self, pct, label):
+            if self.mode == "notify":              # never cut a notification short; next update comes soon
+                return
+            pct = max(0, min(100, pct))
+            self.mode, self.content = "osd", ("prog", pct, label)
+            self.until = time.monotonic() + (2.0 if pct >= 100 else 8.0)
+
         def icon_for(self, n):
             theme = Gtk.IconTheme.get_default()
             ic = n.get("icon") or ""
@@ -1092,7 +1103,7 @@ undershoot, overshoot { background: none; }
             if moving or (self.mode == "media" and self.tick_n % 3 == 0) or mm != self.last_min:
                 self.last_min = mm
                 self.da.queue_draw()
-                rect = (int((self.SW - self.w) / 2), 0, int(self.w) + 1, int(self.h) + 1)
+                rect = (int((self.SW - self.w) / 2), int(self.SH - self.h), int(self.w) + 1, int(self.h) + 1)
                 if rect != self.last_rect:
                     self.last_rect = rect
                     gw = self.get_window()
@@ -1112,6 +1123,7 @@ undershoot, overshoot { background: none; }
         def draw(self, w, cr):
             cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
             cr.set_operator(cairo.OPERATOR_OVER)
+            cr.translate(0, self.SH - self.h)       # pill sits on the bottom edge, grows upward
             W, H = self.w, self.h; x0 = (self.SW - W) / 2; r = min(H / 2, 28)
             cr.new_sub_path()
             for cx, cy, a0 in ((x0 + W - r, r, -90), (x0 + W - r, H - r, 0), (x0 + r, H - r, 90), (x0 + r, r, 180)):
@@ -1133,6 +1145,14 @@ undershoot, overshoot { background: none; }
                 self.text(cr, f"{title}  ·  {artist}" if artist else title, x0 + 44, (H - 16) / 2, W - 60, 10, 500, (1, 1, 1, a))
             elif self.mode == "osd":
                 kind, val, muted = self.content
+                if kind == "prog":                  # label on top, bar below, % on the right
+                    self.text(cr, I["copy"], x0 + 18, (H - 18) / 2, 24, 12, 400, (*ac, a))
+                    self.text(cr, muted or "", x0 + 50, 5, W - 112, 8.5, 600, (0.82, 0.86, 0.9, a))
+                    bx, bw = x0 + 50, W - 112
+                    cr.rectangle(bx, H - 15, bw, 5); cr.set_source_rgba(1, 1, 1, .16 * a); cr.fill()
+                    cr.rectangle(bx, H - 15, bw * val / 100, 5); cr.set_source_rgba(*ac, a); cr.fill()
+                    self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (1, 1, 1, .9 * a))
+                    return False
                 if kind == "ws":
                     self.text(cr, f"Рабочий стол {val}", x0, (H - 18) / 2, W, 11.5, 600, (1, 1, 1, a), True)
                     return False
@@ -1180,6 +1200,8 @@ undershoot, overshoot { background: none; }
             isl = island[0]
             if not isl: return
             if what == "notify": isl.poll()
+            elif what == "prog" and len(parts) >= 3 and parts[2].isdigit():
+                isl.progress(int(parts[2]), " ".join(parts[3:])[:60])
             elif what == "osd" and len(parts) >= 4:
                 isl.osd(parts[2], parts[3], len(parts) > 4 and parts[4] == "1")
             return
