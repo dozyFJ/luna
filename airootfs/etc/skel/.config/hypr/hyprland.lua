@@ -38,20 +38,23 @@ hl.env("GDK_BACKEND", "wayland,x11")
 hl.env("XDG_CURRENT_DESKTOP", "Hyprland")
 hl.env("XDG_SESSION_TYPE", "wayland")
 
+-- what you see first starts at once; helpers start a few seconds later so they
+-- don't fight the wallpaper, bar and shell for the CPU on slow machines
+local later = function(sec, cmd) hl.exec_cmd("sh -c 'sleep " .. sec .. "; exec " .. cmd .. "'") end
 hl.on("hyprland.start", function()
     hl.exec_cmd("awww-daemon")
     hl.exec_cmd("waybar")
-    hl.exec_cmd("mako")
-    hl.exec_cmd("hyprsunset")
-    hl.exec_cmd("hypridle")
-    hl.exec_cmd("systemctl --user start hyprpolkitagent")
-    hl.exec_cmd("luna taskwatch")
-    hl.exec_cmd("luna-shell avatar")     -- ~/.face for lock screen, if missing
     hl.exec_cmd("luna-shell daemon")
-    hl.exec_cmd("luna theme-daemon")
-    hl.exec_cmd("luna edges")
-    hl.exec_cmd("luna sound startup")
-    hl.exec_cmd("luna welcome")
+    hl.exec_cmd("mako")
+    hl.exec_cmd("hypridle")              -- idle lock must be on from the start
+    hl.exec_cmd("systemctl --user start hyprpolkitagent")
+    later(3, "hyprsunset")
+    later(3, "luna taskwatch")
+    later(4, "luna theme-daemon")
+    later(4, "luna edges")
+    later(5, "luna-shell avatar")        -- ~/.face for lock screen, if missing
+    later(6, "luna sound startup")
+    later(8, "luna welcome")
 end)
 
 -- ── Look ─────────────────────────────────────
