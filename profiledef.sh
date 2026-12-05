@@ -31,6 +31,7 @@ file_permissions=(
   ["/usr/local/bin/luna"]="0:0:755"
   ["/usr/local/bin/luna-live-user"]="0:0:755"
   ["/usr/local/bin/luna-shell"]="0:0:755"
+  ["/usr/local/bin/luna-files"]="0:0:755"
   ["/usr/local/bin/luna-setup"]="0:0:755"
   ["/usr/local/bin/luna-greeter"]="0:0:755"
   ["/usr/local/bin/luna-session"]="0:0:755"
