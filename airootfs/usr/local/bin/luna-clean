@@ -324,6 +324,11 @@ def main():
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk, Gdk, GLib, Gio
+    for _p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
+               os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
+        if _p and os.path.isfile(os.path.join(_p, "lunaui.py")):
+            sys.path.insert(0, _p); break
+    import lunaui
     GLib.set_prgname("luna-clean")
     GLib.set_application_name("Очистка")
 
@@ -425,6 +430,11 @@ spinner { color: @primary; }
         def __init__(self):
             super().__init__(title="Очистка")
             css(self, "lc"); self.set_default_size(820, 700); self.set_icon_name("user-trash-full")
+            lunaui.titlebar(self, "Очистка", icon="user-trash-full", menu=[
+                ("Проверить снова", self.rescan),
+                ("Параметры памяти", lambda: subprocess.Popen(["luna-settings", "system"], start_new_session=True)),
+                None,
+                ("Закрыть", self.close)])
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.add(root)
             sw = Gtk.ScrolledWindow(); sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             self.page = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "page")

@@ -306,6 +306,11 @@ def main():
     gi.require_version("Gtk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import Gtk, Gdk, GLib, Gio, GObject, GdkPixbuf, Pango
+    for _p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
+               os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
+        if _p and os.path.isfile(os.path.join(_p, "lunaui.py")):
+            sys.path.insert(0, _p); break
+    import lunaui
     GLib.set_prgname("luna-files")
     GLib.set_application_name("Файлы")
 
@@ -1286,6 +1291,12 @@ tooltip label { color: @on_surface; }
             css(self, "lf")
             self.set_default_size(1180, 740)
             self.set_icon_name("system-file-manager")
+            self.head = lunaui.titlebar(self, "Файлы", icon="system-file-manager", follow_title=True, menu=[
+                ("Новая вкладка   Ctrl+T", lambda: self.new_tab(self.active.loc if self.active else start)),
+                ("Новое окно", lambda: subprocess.Popen([sys.argv[0]], start_new_session=True)),
+                ("Разделить окно   F3", self.toggle_split),
+                None,
+                ("Закрыть", self.close)])
             self.clip, self.jobs, self.active, self.cat_counts = None, [], None, {}
             self.vm = Gio.VolumeMonitor.get()
             for sig in ("mount-added", "mount-removed", "volume-added", "volume-removed"):

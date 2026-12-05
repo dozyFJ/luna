@@ -334,6 +334,11 @@ def main():
     gi.require_version("Gtk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
     from gi.repository import Gtk, Gdk, GLib, Gio, GdkPixbuf, Pango
+    for _p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
+               os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
+        if _p and os.path.isfile(os.path.join(_p, "lunaui.py")):
+            sys.path.insert(0, _p); break
+    import lunaui
     GLib.set_prgname("luna-settings")
     GLib.set_application_name("Настройки")
 
@@ -604,6 +609,12 @@ tooltip label { color: @on_surface; }
             self.set_default_size(1080, 720)
             self.set_icon_name("preferences-system")
             self.page_id = None
+            lunaui.titlebar(self, "Настройки", icon="preferences-system", menu=[
+                ("Найти параметр   Ctrl+F", lambda: self.search.grab_focus()),
+                ("Главная", lambda: self.show("home")),
+                ("О системе", lambda: self.show("about")),
+                None,
+                ("Закрыть", self.close)])
             root = Gtk.Box(); Gtk.Window.add(self, root)
             side = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "side")
             ss = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); ss.add(side); ss.set_size_request(270, -1)

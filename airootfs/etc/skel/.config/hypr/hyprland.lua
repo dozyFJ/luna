@@ -173,6 +173,7 @@ key(mod .. " + V",     hl.dsp.window.float({ action = "toggle" }))
 key(mod .. " + P",     hl.dsp.window.pseudo())
 key(mod .. " + J",     hl.dsp.layout("togglesplit"))
 key(mod .. " + L",     hl.dsp.exec_cmd("hyprlock"))
+key(mod .. " + M",     hl.dsp.exec_cmd("luna desk"))             -- show desktop / bring windows back
 key(mod .. " + SHIFT + M", hl.dsp.exec_cmd("hyprctl dispatch 'hl.dsp.exit()'"))
 key("Print", hl.dsp.exec_cmd('grim -g "$(slurp)" - | wl-copy'))
 

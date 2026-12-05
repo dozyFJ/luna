@@ -1,7 +1,7 @@
 #!/bin/bash
 # Write boot timing to the serial port, so a VM host can read where the time went.
 # Writes nothing else and only to /dev/ttyS0.
-for _ in $(seq 1 120); do systemd-analyze >/dev/null 2>&1 && break; sleep 2; done
+timeout 1200 systemctl is-system-running --wait >/dev/null 2>&1
 {
     echo "=== LUNA boot timing ==="
     systemd-analyze 2>&1

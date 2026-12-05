@@ -596,6 +596,36 @@ ws() {
     osd_ws "$t"
 }
 
+# ── Show desktop (Super+M / far-right sliver of the bar) ──────────
+# First call hides every window of this desktop in a hidden special
+# workspace; the next call brings them back to the desktop they came from.
+DESK_WS="special:luna-desk"
+desk_move() {  # $1 window address, $2 workspace (number or special:name)
+    local w=$2 out
+    [[ $w =~ ^[0-9]+$ ]] || w="'$w'"
+    out=$(hyprctl dispatch "hl.dsp.window.move({ window = 'address:$1', workspace = $w, follow = false })" 2>&1)
+    [ "$out" = ok ] && return 0
+    # older dispatcher form: focus the window, then move the focused one
+    hyprctl dispatch "hl.dsp.focus({ window = 'address:$1' })" >/dev/null 2>&1
+    hyprctl dispatch "hl.dsp.window.move({ workspace = $w, follow = false })" >/dev/null 2>&1
+}
+desk() {
+    local f="${XDG_RUNTIME_DIR:-/tmp}/luna-desk" hidden back cur a
+    hidden=$(hyprctl clients -j 2>/dev/null | jq -r --arg d "$DESK_WS" '.[] | select(.workspace.name == $d) | .address')
+    if [ -n "$hidden" ]; then
+        back=$(cat "$f" 2>/dev/null); [[ $back =~ ^[0-9]+$ ]] || back=$(cur_ws)
+        for a in $hidden; do desk_move "$a" "$back"; done
+        hyprctl dispatch "hl.dsp.focus({ workspace = $back })" >/dev/null 2>&1
+        rm -f "$f"
+    else
+        cur=$(cur_ws); echo "$cur" > "$f"
+        for a in $(hyprctl clients -j 2>/dev/null | jq -r --argjson w "$cur" \
+                   '.[] | select(.workspace.id == $w and .mapped and (.pinned | not)) | .address'); do
+            desk_move "$a" "$DESK_WS"
+        done
+    fi
+}
+
 # ── Hot edges: rest the pointer on the left/right screen edge ─────
 edges() {
     local left right x armed=1 hold=0 tick=0 need
@@ -743,6 +773,7 @@ case ${1:-} in
     drawer) exec luna-shell toggle start ;;     # Start menu (nwg-drawer kept as `luna drawer-daemon`)
     drawer-daemon) palette "$(applied)"; drawer_daemon ;;
     ws) shift; ws "$@" ;;
+    desk) desk ;;
     edges) edges ;;
     welcome) welcome ;;
     *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;

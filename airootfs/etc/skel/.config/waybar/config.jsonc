@@ -14,7 +14,7 @@
     "modules-center": ["image#start", "custom/search",
                        "image#pin-thunar", "image#pin-firefox", "image#pin-kitty",
                        "wlr/taskbar"],
-    "modules-right": ["tray", "custom/kbd", "group/status", "custom/theme", "clock"],
+    "modules-right": ["tray", "custom/kbd", "group/status", "custom/theme", "clock", "custom/desk"],
 
     "image#start": {
         "path": "/usr/share/luna/start.svg",
@@ -43,9 +43,20 @@
         "ignore-list": ["kitty", "firefox", "luna-files", "thunar", "Thunar"]
     },
 
+    // desktops as tiles: the current one is a wide filled tile, ones with windows are filled
     "hyprland/workspaces": {
-        "format": "{id}",
-        "persistent-workspaces": { "*": 3 }
+        "format": "{icon}",
+        "format-icons": { "active": "", "default": "", "empty": "" },
+        "persistent-workspaces": { "*": 3 },
+        "on-scroll-up": "luna ws prev",
+        "on-scroll-down": "luna ws next"
+    },
+
+    // far-right sliver like Windows: hide every window / bring them back
+    "custom/desk": {
+        "format": " ",
+        "tooltip-format": "Свернуть всё (Super+M)",
+        "on-click": "luna desk"
     },
 
     "tray": { "spacing": 10, "icon-size": 16 },
