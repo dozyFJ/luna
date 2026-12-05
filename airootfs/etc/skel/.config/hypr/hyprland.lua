@@ -44,7 +44,7 @@ local later = function(sec, cmd) hl.exec_cmd("sh -c 'sleep " .. sec .. "; exec "
 hl.on("hyprland.start", function()
     hl.exec_cmd("awww-daemon")
     hl.exec_cmd("waybar")
-    hl.exec_cmd("luna-shell daemon")
+    hl.exec_cmd("sh -c 'exec luna-shell daemon 2>>\"$XDG_RUNTIME_DIR/luna-shell.log\"'")
     hl.exec_cmd("mako")
     hl.exec_cmd("hypridle")              -- idle lock must be on from the start
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
@@ -119,16 +119,20 @@ hl.curve("emphasized",      { type = "bezier", points = { {0.2, 0.0},  {0.0, 1.0
 hl.curve("emphasizedDecel", { type = "bezier", points = { {0.05, 0.7}, {0.1, 1.0}  } })
 hl.curve("emphasizedAccel", { type = "bezier", points = { {0.3, 0.0},  {0.8, 0.15} } })
 hl.curve("standard",        { type = "bezier", points = { {0.2, 0.0},  {0.0, 1.0}  } })
+-- "pop": a tiny overshoot, so apps and menus spring open instead of just fading in
+hl.curve("pop",             { type = "bezier", points = { {0.12, 0.9}, {0.2, 1.06} } })
 
-hl.animation({ leaf = "global",      enabled = true, speed = 3 * k,   bezier = "standard" })
-hl.animation({ leaf = "windowsIn",   enabled = true, speed = 2.5 * k, bezier = "emphasizedDecel", style = "popin 90%" })
-hl.animation({ leaf = "windowsOut",  enabled = true, speed = 1.5 * k, bezier = "emphasizedAccel", style = "popin 90%" })
-hl.animation({ leaf = "windowsMove", enabled = true, speed = 2.5 * k, bezier = "emphasized" })
-hl.animation({ leaf = "fade",        enabled = true, speed = 1.5 * k, bezier = "standard" })
-hl.animation({ leaf = "layersIn",    enabled = true, speed = 2.0 * k, bezier = "emphasizedDecel", style = "popin 95%" })
-hl.animation({ leaf = "layersOut",   enabled = true, speed = 1.2 * k, bezier = "emphasizedAccel", style = "popin 95%" })
-hl.animation({ leaf = "workspaces",  enabled = true, speed = 2.5 * k, bezier = "emphasized",      style = "slide" })
-hl.animation({ leaf = "border",      enabled = true, speed = 2.0 * k, bezier = "standard" })
+-- short and light: few properties animate, each well under a quarter second
+hl.animation({ leaf = "global",      enabled = true, speed = 2.5 * k, bezier = "standard" })
+hl.animation({ leaf = "windowsIn",   enabled = true, speed = 2.0 * k, bezier = "pop",             style = "popin 85%" })
+hl.animation({ leaf = "windowsOut",  enabled = true, speed = 1.2 * k, bezier = "emphasizedAccel", style = "popin 90%" })
+hl.animation({ leaf = "windowsMove", enabled = true, speed = 2.0 * k, bezier = "emphasized" })
+hl.animation({ leaf = "fade",        enabled = true, speed = 1.2 * k, bezier = "standard" })
+hl.animation({ leaf = "layersIn",    enabled = true, speed = 1.6 * k, bezier = "pop",             style = "popin 90%" })
+hl.animation({ leaf = "layersOut",   enabled = true, speed = 1.0 * k, bezier = "emphasizedAccel", style = "popin 95%" })
+hl.animation({ leaf = "workspaces",  enabled = true, speed = 2.2 * k, bezier = "emphasized",      style = "slide" })
+hl.animation({ leaf = "border",      enabled = true, speed = 1.5 * k, bezier = "standard" })
+hl.animation({ leaf = "borderangle", enabled = false })
 
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 

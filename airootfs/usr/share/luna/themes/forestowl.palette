@@ -2,10 +2,10 @@
 NAME="Forest Owl"
 ACCENT_DAY=2E9E6B
 ACCENT_NIGHT=58D6A0
-day_background=F5FBF4  night_background=0E1511
-day_surface=F5FBF4  night_surface=0E1511
-day_surface_container=EAEFE9  night_surface_container=1B211D
-day_surface_container_high=E4EAE3  night_surface_container_high=252B27
+day_background=F5FBF4  night_background=12211A
+day_surface=F5FBF4  night_surface=12211A
+day_surface_container=EAEFE9  night_surface_container=203129
+day_surface_container_high=E4EAE3  night_surface_container_high=2B3E34
 day_on_surface=171D19  night_on_surface=DEE4DE
 day_on_surface_variant=3E4941  night_on_surface_variant=BCCAC0
 day_primary=006A43  night_primary=76F3BB
@@ -18,4 +18,4 @@ day_on_secondary_container=264C37  night_on_secondary_container=BBEBD0
 day_tertiary=9A3D45  night_tertiary=FFD3BA
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=6E7A71  night_outline=86948B
-day_outline_variant=BDCABF  night_outline_variant=3D4A42
+day_outline_variant=BDCABF  night_outline_variant=40584B

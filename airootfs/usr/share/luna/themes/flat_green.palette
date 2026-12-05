@@ -2,10 +2,10 @@
 NAME="Flat Green"
 ACCENT_DAY=2E9E48
 ACCENT_NIGHT=4FD66E
-day_background=F5FBF0  night_background=0E150E
-day_surface=F5FBF0  night_surface=0E150E
-day_surface_container=EAF0E5  night_surface_container=1A211A
-day_surface_container_high=E4EADF  night_surface_container_high=252C24
+day_background=F5FBF0  night_background=122114
+day_surface=F5FBF0  night_surface=122114
+day_surface_container=EAF0E5  night_surface_container=1F3122
+day_surface_container_high=E4EADF  night_surface_container_high=2A3F2C
 day_on_surface=171D17  night_on_surface=DDE5D9
 day_on_surface_variant=3E4A3D  night_on_surface_variant=BCCAB9
 day_primary=006B27  night_primary=6EF387
@@ -18,4 +18,4 @@ day_on_secondary_container=284E2C  night_on_secondary_container=B5EEB6
 day_tertiary=A33155  night_tertiary=FFCEBE
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=6E7A6C  night_outline=879485
-day_outline_variant=BECABA  night_outline_variant=3D4A3D
+day_outline_variant=BECABA  night_outline_variant=3F5842

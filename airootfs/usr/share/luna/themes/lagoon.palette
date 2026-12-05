@@ -2,10 +2,10 @@
 NAME="Lagoon"
 ACCENT_DAY=1D7FD1
 ACCENT_NIGHT=4FB4E8
-day_background=F8F9FF  night_background=0F1417
-day_surface=F8F9FF  night_surface=0F1417
-day_surface_container=EBEEF5  night_surface_container=1C2023
-day_surface_container_high=E6E8EF  night_surface_container_high=262B2E
+day_background=F8F9FF  night_background=131E24
+day_surface=F8F9FF  night_surface=131E24
+day_surface_container=EBEEF5  night_surface_container=212D35
+day_surface_container_high=E6E8EF  night_surface_container_high=2B3A42
 day_on_surface=181C21  night_on_surface=DFE3E7
 day_on_surface_variant=404751  night_on_surface_variant=BEC8D0
 day_primary=005EA1  night_primary=7ED0FF
@@ -18,4 +18,4 @@ day_on_secondary_container=274361  night_on_secondary_container=C3E5FC
 day_tertiary=8D4B00  night_tertiary=FFB961
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=717783  night_outline=88929A
-day_outline_variant=C0C7D3  night_outline_variant=3F484F
+day_outline_variant=C0C7D3  night_outline_variant=41535E

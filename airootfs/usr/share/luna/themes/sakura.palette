@@ -2,10 +2,10 @@
 NAME="Sakura"
 ACCENT_DAY=E0457A
 ACCENT_NIGHT=FF7AA8
-day_background=FFF8F7  night_background=1B1113
-day_surface=FFF8F7  night_surface=1B1113
-day_surface_container=FFE8EC  night_surface_container=281D1F
-day_surface_container_high=FBE2E6  night_surface_container_high=33272A
+day_background=FFF8F7  night_background=29171C
+day_surface=FFF8F7  night_surface=29171C
+day_surface_container=FFE8EC  night_surface_container=3B252B
+day_surface_container_high=FBE2E6  night_surface_container_high=493038
 day_on_surface=25181B  night_on_surface=F2DEE1
 day_on_surface_variant=584146  night_on_surface_variant=DBC0C6
 day_primary=AF1C56  night_primary=FFB1C7
@@ -18,4 +18,4 @@ day_on_secondary_container=55122A  night_on_secondary_container=FFDBE3
 day_tertiary=006B24  night_tertiary=79DC77
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=8B7075  night_outline=A38A90
-day_outline_variant=DFBEC4  night_outline_variant=554147
+day_outline_variant=DFBEC4  night_outline_variant=664751

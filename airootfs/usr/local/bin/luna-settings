@@ -1101,10 +1101,19 @@ tooltip label { color: @on_surface; }
         def page_personal(self):
             self.new_page("Персонализация")
             cur = read(f"{STATE}/theme", "ocean"); mode = read(f"{STATE}/mode", "auto")
+            try:
+                sun = subprocess.run(["/usr/local/lib/luna/luna-sun"], capture_output=True, text=True, timeout=3).stdout.split()
+            except (OSError, subprocess.SubprocessError):
+                sun = []
+            sun_txt = (f"Рассвет {sun[0]}, закат {sun[1]} — по вашему часовому поясу, плавно"
+                       if len(sun) == 2 else "Для этого часового пояса не вычислить — работает по часам ниже")
             self.put(group(
                 row(G["moon"], "Режим", "Авто — светлая днём и тёмная ночью",
                     seg([("auto", "Авто"), ("day", "День"), ("night", "Ночь")], mode, lambda v: spawn(f"luna theme {v}"))),
-                row(G["sun"], "Начало дня", None,
+                row(G["sun"], "По солнцу", sun_txt,
+                    switch(conf_get("SUN_AUTO", "1") != "0",
+                           lambda on: (conf_set("SUN_AUTO", int(on)), spawn("luna theme apply")))),
+                row(G["sun"], "Начало дня", "Если «По солнцу» выключено",
                     choice([(f"{h:02d}:00", f"{h:02d}:00") for h in range(4, 12)], conf_get("DAY_START", "07:00"),
                            lambda v: (conf_set("DAY_START", v), spawn("luna theme apply")))),
                 row(G["moon"], "Начало ночи", None,

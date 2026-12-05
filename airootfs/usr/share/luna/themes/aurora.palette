@@ -2,10 +2,10 @@
 NAME="Aurora"
 ACCENT_DAY=6D4AE0
 ACCENT_NIGHT=8B7CF6
-day_background=FDF7FF  night_background=14121A
-day_surface=FDF7FF  night_surface=14121A
-day_surface_container=F2EBF8  night_surface_container=201F26
-day_surface_container_high=ECE6F3  night_surface_container_high=2A2931
+day_background=FDF7FF  night_background=1B1827
+day_surface=FDF7FF  night_surface=1B1827
+day_surface_container=F2EBF8  night_surface_container=2A2739
+day_surface_container_high=ECE6F3  night_surface_container_high=353247
 day_on_surface=1C1A23  night_on_surface=E5E1EB
 day_on_surface_variant=484554  night_on_surface_variant=C9C4D5
 day_primary=542CC7  night_primary=C7BFFF
@@ -18,4 +18,4 @@ day_on_secondary_container=352865  night_on_secondary_container=E6E0FF
 day_tertiary=7B3F00  night_tertiary=F9BC45
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=797586  night_outline=928F9F
-day_outline_variant=CAC3D7  night_outline_variant=474553
+day_outline_variant=CAC3D7  night_outline_variant=4E4A63

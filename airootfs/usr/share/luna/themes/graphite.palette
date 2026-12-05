@@ -2,10 +2,10 @@
 NAME="Graphite"
 ACCENT_DAY=4B5563
 ACCENT_NIGHT=9CA3AF
-day_background=FBF9FA  night_background=131314
-day_surface=FBF9FA  night_surface=131314
-day_surface_container=F0EDEE  night_surface_container=201F20
-day_surface_container_high=EAE7E8  night_surface_container_high=2A2A2B
+day_background=FBF9FA  night_background=1B1C1D
+day_surface=FBF9FA  night_surface=1B1C1D
+day_surface_container=F0EDEE  night_surface_container=2B2B2D
+day_surface_container_high=EAE7E8  night_surface_container_high=37373A
 day_on_surface=1B1B1C  night_on_surface=E5E2E2
 day_on_surface_variant=44474C  night_on_surface_variant=C5C6CB
 day_primary=343E4B  night_primary=C0C7D3
@@ -18,4 +18,4 @@ day_on_secondary_container=45484E  night_on_secondary_container=E3E4E9
 day_tertiary=493B25  night_tertiary=D9C2AF
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=75777C  night_outline=8F9196
-day_outline_variant=C5C6CC  night_outline_variant=45474B
+day_outline_variant=C5C6CC  night_outline_variant=4E5055

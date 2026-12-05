@@ -1010,10 +1010,24 @@ undershoot, overshoot { background: none; }
             self.show_all()
 
         def load_accent(self):
-            m = re.search(r"@define-color primary #([0-9A-Fa-f]{6})", read(f"{CFG}/waybar/colors.css"))
-            if m:
-                r, g, b = (int(m.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4))
-                if 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45:      # day accent: lift it for the black pill
+            """Island colours from the theme palette. The pill stays dark (an island), but
+            tinted by the theme: at night the raised surface, by day the inverse surface
+            (the palette's dark text colour), so Sakura is plum, Forest Owl green, etc."""
+            cols = dict(re.findall(r"@define-color (\w+) #([0-9A-Fa-f]{6})", read(f"{CFG}/waybar/colors.css")))
+            rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+            lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+            self.pill_bg, self.fg, self.fg_mute = (0.035, 0.04, 0.047), (1, 1, 1), (0.78, 0.82, 0.86)
+            if "surface" in cols and "on_surface" in cols:
+                surf, on = rgb(cols["surface"]), rgb(cols["on_surface"])
+                if lum(surf) > 0.5:          # day: inverse surface
+                    self.pill_bg, self.fg = on, surf
+                else:                        # night: raised surface of the theme
+                    self.pill_bg = rgb(cols.get("surface_container_high", cols["surface"]))
+                    self.fg = on
+                self.fg_mute = tuple(f * 0.78 + b * 0.22 for f, b in zip(self.fg, self.pill_bg))
+            if "primary" in cols:
+                r, g, b = rgb(cols["primary"])
+                if lum((r, g, b)) < 0.45:     # day accent: lift it for the dark pill
                     r, g, b = (c + (1 - c) * 0.45 for c in (r, g, b))
                 self.accent = (r, g, b)
 
@@ -1141,7 +1155,7 @@ undershoot, overshoot { background: none; }
             cr.new_sub_path()
             for cx, cy, a0 in ((x0 + W - r, r, -90), (x0 + W - r, H - r, 0), (x0 + r, H - r, 90), (x0 + r, r, 180)):
                 cr.arc(cx, cy, r, math.radians(a0), math.radians(a0 + 90))
-            cr.close_path(); cr.set_source_rgba(0.035, 0.04, 0.047, 0.97 * min(1.0, H / 14)); cr.fill()
+            cr.close_path(); cr.set_source_rgba(*self.pill_bg, 0.97 * min(1.0, H / 14)); cr.fill()
             tw, th = self.SIZES[self.mode]
             a = max(0.0, 1 - (abs(tw - W) + abs(th - H)) / 70)      # content fades in as the pill settles
             if a <= 0.02: return False
@@ -1153,27 +1167,27 @@ undershoot, overshoot { background: none; }
                     cr.rectangle(x0 + 16 + i * 6, (H - bh) / 2, 3.5, bh)
                 cr.set_source_rgba(*ac, a); cr.fill()
                 title, artist = self.media or ("", "")
-                self.text(cr, f"{title}  ·  {artist}" if artist else title, x0 + 44, (H - 16) / 2, W - 60, 10, 500, (1, 1, 1, a))
+                self.text(cr, f"{title}  ·  {artist}" if artist else title, x0 + 44, (H - 16) / 2, W - 60, 10, 500, (*self.fg, a))
             elif self.mode == "osd":
                 kind, val, muted = self.content
                 if kind == "prog":                  # label on top, bar below, % on the right
                     self.text(cr, I["copy"], x0 + 18, (H - 18) / 2, 24, 12, 400, (*ac, a))
-                    self.text(cr, muted or "", x0 + 50, 5, W - 112, 8.5, 600, (0.82, 0.86, 0.9, a))
+                    self.text(cr, muted or "", x0 + 50, 5, W - 112, 8.5, 600, (*self.fg_mute, a))
                     bx, bw = x0 + 50, W - 112
-                    cr.rectangle(bx, H - 15, bw, 5); cr.set_source_rgba(1, 1, 1, .16 * a); cr.fill()
+                    cr.rectangle(bx, H - 15, bw, 5); cr.set_source_rgba(*self.fg, .16 * a); cr.fill()
                     cr.rectangle(bx, H - 15, bw * val / 100, 5); cr.set_source_rgba(*ac, a); cr.fill()
-                    self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (1, 1, 1, .9 * a))
+                    self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (*self.fg, .9 * a))
                     return False
                 if kind == "ws":
-                    self.text(cr, f"Рабочий стол {val}", x0, (H - 18) / 2, W, 11.5, 600, (1, 1, 1, a), True)
+                    self.text(cr, f"Рабочий стол {val}", x0, (H - 18) / 2, W, 11.5, 600, (*self.fg, a), True)
                     return False
                 glyph = (I["mute"] if muted else I["vol"]) if kind == "vol" else I["sun"]
                 self.text(cr, glyph, x0 + 18, (H - 18) / 2, 24, 12, 400, (*ac, a))
                 bx, bw, by = x0 + 50, W - 112, H / 2 - 3
-                cr.rectangle(bx, by, bw, 6); cr.set_source_rgba(1, 1, 1, .16 * a); cr.fill()
+                cr.rectangle(bx, by, bw, 6); cr.set_source_rgba(*self.fg, .16 * a); cr.fill()
                 frac = 0 if muted else max(0, min(1, int(val) / 100))
                 cr.rectangle(bx, by, bw * frac, 6); cr.set_source_rgba(*ac, a); cr.fill()
-                self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (1, 1, 1, .9 * a))
+                self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (*self.fg, .9 * a))
             elif self.mode == "notify":
                 n = self.content; ix = x0 + 18
                 pix = n.get("pix")
@@ -1186,9 +1200,9 @@ undershoot, overshoot { background: none; }
                 tx, twd = ix + 54, W - 54 - 36
                 app = n.get("app") or ""
                 if app: self.text(cr, app, tx, 13, twd, 8.5, 600, (*ac, .95 * a))
-                self.text(cr, n.get("summary", ""), tx, 29 if app else 20, twd, 11, 600, (1, 1, 1, a))
+                self.text(cr, n.get("summary", ""), tx, 29 if app else 20, twd, 11, 600, (*self.fg, a))
                 body = " ".join((n.get("body") or "").split())
-                if body: self.text(cr, body, tx, 50 if app else 44, twd, 9.5, 400, (0.75, 0.8, 0.84, a))
+                if body: self.text(cr, body, tx, 50 if app else 44, twd, 9.5, 400, (*self.fg_mute, a))
             return False
 
         def reload(self):

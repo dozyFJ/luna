@@ -2,10 +2,10 @@
 NAME="Flat Red"
 ACCENT_DAY=E53935
 ACCENT_NIGHT=FF5C58
-day_background=FFF8F7  night_background=1D100F
-day_surface=FFF8F7  night_surface=1D100F
-day_surface_container=FFE9E6  night_surface_container=2B1C1B
-day_surface_container_high=FFE2DE  night_surface_container_high=362625
+day_background=FFF8F7  night_background=2B1513
+day_surface=FFF8F7  night_surface=2B1513
+day_surface_container=FFE9E6  night_surface_container=3E2220
+day_surface_container_high=FFE2DE  night_surface_container_high=4C2C2B
 day_on_surface=271716  night_on_surface=F8DCDA
 day_on_surface_variant=5B403D  night_on_surface_variant=E2BEBB
 day_primary=B7131A  night_primary=FFB3AD
@@ -18,4 +18,4 @@ day_on_secondary_container=450003  night_on_secondary_container=FFDCD9
 day_tertiary=006578  night_tertiary=59DCB4
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=906F6C  night_outline=A98986
-day_outline_variant=E4BEB9  night_outline_variant=5A403E
+day_outline_variant=E4BEB9  night_outline_variant=6A4341

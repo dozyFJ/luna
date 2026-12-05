@@ -2,10 +2,10 @@
 NAME="Alps"
 ACCENT_DAY=4B7BD8
 ACCENT_NIGHT=7FA6FF
-day_background=FAF9FF  night_background=111319
-day_surface=FAF9FF  night_surface=111319
-day_surface_container=EDEDF6  night_surface_container=1E1F25
-day_surface_container_high=E7E7F0  night_surface_container_high=282A30
+day_background=FAF9FF  night_background=181C27
+day_surface=FAF9FF  night_surface=181C27
+day_surface_container=EDEDF6  night_surface_container=272B39
+day_surface_container_high=E7E7F0  night_surface_container_high=323847
 day_on_surface=191B21  night_on_surface=E2E2E9
 day_on_surface_variant=434752  night_on_surface_variant=C3C6D3
 day_primary=2158B4  night_primary=B0C6FF
@@ -18,4 +18,4 @@ day_on_secondary_container=2F3F61  night_on_secondary_container=D6E0FF
 day_tertiary=864F00  night_tertiary=F0C03C
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=737783  night_outline=8D909D
-day_outline_variant=C3C6D4  night_outline_variant=434652
+day_outline_variant=C3C6D4  night_outline_variant=495063

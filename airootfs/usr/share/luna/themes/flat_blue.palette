@@ -2,10 +2,10 @@
 NAME="Flat Blue"
 ACCENT_DAY=1E6FE0
 ACCENT_NIGHT=4D93FF
-day_background=F9F9FF  night_background=10131A
-day_surface=F9F9FF  night_surface=10131A
-day_surface_container=ECEDF7  night_surface_container=1D2026
-day_surface_container_high=E6E8F1  night_surface_container_high=272A31
+day_background=F9F9FF  night_background=141B28
+day_surface=F9F9FF  night_surface=141B28
+day_surface_container=ECEDF7  night_surface_container=212A3A
+day_surface_container_high=E6E8F1  night_surface_container_high=2B3648
 day_on_surface=191B22  night_on_surface=E1E2EB
 day_on_surface_variant=424753  night_on_surface_variant=C1C6D5
 day_primary=0057B9  night_primary=ABC7FF
@@ -18,4 +18,4 @@ day_on_secondary_container=233963  night_on_secondary_container=D9E4FF
 day_tertiary=974000  night_tertiary=FFB876
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=727785  night_outline=8B919F
-day_outline_variant=C2C6D6  night_outline_variant=414753
+day_outline_variant=C2C6D6  night_outline_variant=424F64

@@ -11,4 +11,13 @@ timeout 1200 systemctl is-system-running --wait >/dev/null 2>&1
     systemd-analyze critical-chain --no-pager greetd.service 2>&1 | head -n 20
     echo "=== end ==="
 } > /dev/ttyS0 2>/dev/null
+# a minute into the desktop: what the shell (bar, island, panels) complained about
+sleep 90
+{
+    echo "=== LUNA desktop log ==="
+    for f in /run/user/*/luna-shell.log; do [ -f "$f" ] && { echo "--- $f"; tail -n 40 "$f"; }; done
+    echo "--- errors this boot"
+    journalctl -b -p err --no-pager -q 2>&1 | tail -n 25
+    echo "=== end ==="
+} > /dev/ttyS0 2>/dev/null
 exit 0

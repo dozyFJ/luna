@@ -2,10 +2,10 @@
 NAME="Ocean"
 ACCENT_DAY=1A8FD0
 ACCENT_NIGHT=4FC3F0
-day_background=F7F9FF  night_background=0F1417
-day_surface=F7F9FF  night_surface=0F1417
-day_surface_container=EBEEF4  night_surface_container=1B2023
-day_surface_container_high=E5E8EE  night_surface_container_high=262B2E
+day_background=F7F9FF  night_background=131E24
+day_surface=F7F9FF  night_surface=131E24
+day_surface_container=EBEEF4  night_surface_container=202F35
+day_surface_container_high=E5E8EE  night_surface_container_high=2B3C43
 day_on_surface=181C20  night_on_surface=DFE3E7
 day_on_surface_variant=3F4850  night_on_surface_variant=BDC8CF
 day_primary=006191  night_primary=90DCFF
@@ -18,4 +18,4 @@ day_on_secondary_container=274860  night_on_secondary_container=BFE6FA
 day_tertiary=845000  night_tertiary=FFC890
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=6F7881  night_outline=879299
-day_outline_variant=BFC7D1  night_outline_variant=3E484E
+day_outline_variant=BFC7D1  night_outline_variant=40545E

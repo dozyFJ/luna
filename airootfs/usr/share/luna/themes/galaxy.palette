@@ -2,10 +2,10 @@
 NAME="Galaxy"
 ACCENT_DAY=6D5BFF
 ACCENT_NIGHT=9A8CFF
-day_background=FCF8FF  night_background=141319
-day_surface=FCF8FF  night_surface=141319
-day_surface_container=F0ECFA  night_surface_container=201F26
-day_surface_container_high=EAE6F4  night_surface_container_high=2A2930
+day_background=FCF8FF  night_background=1C1A27
+day_surface=FCF8FF  night_surface=1C1A27
+day_surface_container=F0ECFA  night_surface_container=2B293A
+day_surface_container_high=EAE6F4  night_surface_container_high=363447
 day_on_surface=1C1A24  night_on_surface=E5E1EB
 day_on_surface_variant=474555  night_on_surface_variant=C9C4D5
 day_primary=533EE5  night_primary=C7BFFF
@@ -18,4 +18,4 @@ day_on_secondary_container=261E66  night_on_secondary_container=E2DCFF
 day_tertiary=964700  night_tertiary=EBC23B
 day_error=BA1A1A  night_error=FFB4AB
 day_outline=787587  night_outline=928F9E
-day_outline_variant=C8C4D8  night_outline_variant=474553
+day_outline_variant=C8C4D8  night_outline_variant=4F4C64

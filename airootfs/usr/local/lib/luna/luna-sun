@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""luna-sun — today's sunrise and sunset for the system time zone, as "HH:MM HH:MM".
+
+No network and no location lookup: the coordinates come from the time zone's
+entry in /usr/share/zoneinfo/zone1970.tab (the zone's main city), which is close
+enough for switching day/night themes. Prints nothing and exits 1 when it can't tell
+(unknown zone, polar day/night); `luna` then falls back to DAY_START/NIGHT_START.
+"""
+import datetime, math, os, re, sys
+
+
+def zone():
+    tz = os.environ.get("TZ", "").lstrip(":")
+    if not tz:
+        try:
+            tz = os.readlink("/etc/localtime").split("zoneinfo/", 1)[1]
+        except (OSError, IndexError):
+            return None
+    return tz
+
+
+def coords(tz):
+    for tab in ("/usr/share/zoneinfo/zone1970.tab", "/usr/share/zoneinfo/zone.tab"):
+        try:
+            with open(tab, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("#"):
+                        continue
+                    p = line.rstrip("\n").split("\t")
+                    if len(p) > 2 and p[2] == tz:
+                        m = re.fullmatch(r"([+-])(\d{2})(\d{2})(\d{2})?([+-])(\d{3})(\d{2})(\d{2})?", p[1])
+                        if not m:
+                            return None
+                        s1, d1, m1, x1, s2, d2, m2, x2 = m.groups()
+                        lat = int(d1) + int(m1) / 60 + int(x1 or 0) / 3600
+                        lon = int(d2) + int(m2) / 60 + int(x2 or 0) / 3600
+                        return (-lat if s1 == "-" else lat), (-lon if s2 == "-" else lon)
+        except OSError:
+            pass
+    return None
+
+
+def sun(lat, lon, day, offset_min):
+    """NOAA approximation; returns (sunrise, sunset) in local minutes after midnight."""
+    g = 2 * math.pi / 365 * (day.timetuple().tm_yday - 1)
+    eqtime = 229.18 * (0.000075 + 0.001868 * math.cos(g) - 0.032077 * math.sin(g)
+                       - 0.014615 * math.cos(2 * g) - 0.040849 * math.sin(2 * g))
+    decl = (0.006918 - 0.399912 * math.cos(g) + 0.070257 * math.sin(g) - 0.006758 * math.cos(2 * g)
+            + 0.000907 * math.sin(2 * g) - 0.002697 * math.cos(3 * g) + 0.00148 * math.sin(3 * g))
+    la = math.radians(lat)
+    x = math.cos(math.radians(90.833)) / (math.cos(la) * math.cos(decl)) - math.tan(la) * math.tan(decl)
+    if not -1 <= x <= 1:
+        return None                      # polar day or polar night
+    ha = math.degrees(math.acos(x))
+    rise = 720 - 4 * (lon + ha) - eqtime + offset_min
+    sset = 720 - 4 * (lon - ha) - eqtime + offset_min
+    return rise % 1440, sset % 1440
+
+
+def main():
+    tz = zone()
+    c = tz and coords(tz)
+    if not c:
+        return 1
+    now = datetime.datetime.now().astimezone()
+    r = sun(c[0], c[1], now.date(), now.utcoffset().total_seconds() / 60)
+    if not r:
+        return 1
+    fmt = lambda m: f"{int(m) // 60:02d}:{int(m) % 60:02d}"
+    print(fmt(r[0]), fmt(r[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
