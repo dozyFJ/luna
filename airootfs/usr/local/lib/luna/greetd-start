@@ -1,0 +1,9 @@
+#!/bin/bash
+# Start greetd. Right after first-run setup, luna-setup-apply leaves a one-time config
+# in /run (root only) that signs the new profile straight in; it is used once, then removed.
+once=/run/luna/greetd-once.toml
+if [ -f "$once" ] && [ "$(stat -c %u "$once")" = 0 ]; then
+    mv -f "$once" /run/luna/greetd-active.toml
+    exec /usr/bin/greetd --config /run/luna/greetd-active.toml
+fi
+exec /usr/bin/greetd --config /etc/greetd/luna.toml

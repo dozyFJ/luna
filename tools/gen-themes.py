@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 W, H = 2560, 1440
 SS = 2  # supersampling for shape edges
-FONT_DIR = Path("/usr/share/fonts/TTF")
+FONT_DIR = Path("/usr/share/fonts/ttf-nunito")
 
 
 # ───────────────────────── colour helpers ─────────────────────────
@@ -174,8 +174,8 @@ class Canvas:
         self.rect([x - width * 0.03, base - height * 0.1, x + width * 0.03, base + 40], color)
 
     def finish(self, title, sub, shadow):
-        big = ImageFont.truetype(str(FONT_DIR / "Roboto-Light.ttf"), int(H * 0.15))
-        small = ImageFont.truetype(str(FONT_DIR / "Roboto-Regular.ttf"), int(H * 0.032))
+        big = ImageFont.truetype(str(FONT_DIR / "Nunito-Light.ttf"), int(H * 0.15))
+        small = ImageFont.truetype(str(FONT_DIR / "Nunito-Regular.ttf"), int(H * 0.032))
         cy = H * 0.30
         bh = big.getbbox("Luna")[3]
         ym, ys = cy - bh * 0.62, cy + bh * 0.42

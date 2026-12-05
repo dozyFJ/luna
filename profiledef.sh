@@ -35,6 +35,7 @@ file_permissions=(
   ["/usr/local/bin/luna-greeter"]="0:0:755"
   ["/usr/local/bin/luna-session"]="0:0:755"
   ["/usr/local/lib/luna/luna-setup-apply"]="0:0:755"
+  ["/usr/local/lib/luna/greetd-start"]="0:0:755"
   ["/etc/sudoers.d"]="0:0:750"
   ["/etc/sudoers.d/luna-live"]="0:0:440"
   ["/etc/sudoers.d/10-wheel"]="0:0:440"

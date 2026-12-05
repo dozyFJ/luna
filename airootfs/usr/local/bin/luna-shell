@@ -9,7 +9,9 @@
 
 Colours come from ~/.config/waybar/colors.css (written by `luna theme`).
 """
-import calendar, datetime, json, os, re, signal, subprocess, sys, time
+import calendar, datetime, json, math, os, re, shutil, signal, subprocess, sys, time
+
+shutil_which = shutil.which
 
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 FIFO, PIDF = f"{RUN}/luna-shell.fifo", f"{RUN}/luna-shell.pid"
@@ -94,10 +96,10 @@ def _flat(v):
     return v.get("data") if isinstance(v, dict) and "data" in v and "type" in v else v
 
 
-def notifications():
+def notifications(live_only=False, with_osd=False):
     seen, out = set(), []
-    cleared = int(read(CLEARED, "0") or 0)
-    for cmd in ("makoctl list -j", "makoctl history -j"):
+    cleared = 0 if live_only else int(read(CLEARED, "0") or 0)
+    for cmd in ("makoctl list -j",) if live_only else ("makoctl list -j", "makoctl history -j"):
         try:
             data = json.loads(sh(cmd) or "[]")
         except ValueError:
@@ -107,11 +109,12 @@ def notifications():
         for it in data if isinstance(data, list) else []:
             it = {k: _flat(v) for k, v in it.items()}
             nid = int(it.get("id", 0) or 0)
-            if nid in seen or nid <= cleared or it.get("app_name") == "luna-osd":
+            if nid in seen or nid <= cleared or (it.get("app_name") == "luna-osd" and not with_osd):
                 continue
             seen.add(nid)
             out.append(dict(id=nid, app=it.get("app_name") or "", summary=it.get("summary") or "",
-                            body=re.sub(r"<[^>]+>", "", it.get("body") or "")))
+                            body=re.sub(r"<[^>]+>", "", it.get("body") or ""),
+                            icon=it.get("app_icon") or "", urgency=it.get("urgency")))
     return sorted(out, key=lambda n: -n["id"])
 
 
@@ -157,11 +160,12 @@ def ui():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("GtkLayerShell", "0.1")
+    gi.require_version("PangoCairo", "1.0")
     from gi.repository import Gtk, Gdk, GLib, Gio, Pango, GtkLayerShell as LS
     import shlex
 
     CSS = """
-* { font-family: Roboto, "Symbols Nerd Font", sans-serif; }
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
 window { background-color: transparent; }
 #backdrop-sidebar { background-color: alpha(black, 0.10); }
 #backdrop-cc { background-color: alpha(black, 0.38); }
@@ -968,15 +972,221 @@ undershoot, overshoot { background: none; }
             self.power_row.hide(); self.prof_box.hide()
             self.search.grab_focus()
 
+    # ── Dynamic Island: black pill at the top centre that morphs for events ──
+    from gi.repository import Pango, PangoCairo
+    import cairo
+
+    class Island(Gtk.Window):
+        SW, SH = 640, 120                       # surface; only the pill takes input
+        SIZES = {"idle": (112, 30), "media": (270, 34), "osd": (310, 44), "notify": (470, 84)}
+
+        def __init__(self):
+            super().__init__()
+            vis = self.get_screen().get_rgba_visual()
+            if vis: self.set_visual(vis)
+            self.set_app_paintable(True)
+            LS.init_for_window(self); LS.set_namespace(self, "luna-island")
+            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_anchor(self, LS.Edge.TOP, True)
+            LS.set_margin(self, LS.Edge.TOP, 6); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            LS.set_exclusive_zone(self, 0)
+            self.set_size_request(self.SW, self.SH)
+            self.da = Gtk.DrawingArea(); self.add(self.da)
+            self.da.connect("draw", self.draw)
+            self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            self.connect("button-press-event", self.click)
+            self.mode, self.content, self.until = "idle", None, 0.0
+            self.w, self.h = self.SIZES["idle"]; self.vw = self.vh = 0.0
+            self.queue, self.media = [], None
+            self.seen = max([n["id"] for n in notifications(True, True)] or [0])
+            self.accent = (0.56, 0.86, 1.0); self.load_accent()
+            self.tick_n, self.last_min, self.last_rect = 0, "", None
+            sh("makoctl mode -a island")
+            GLib.timeout_add(16, self.frame)
+            GLib.timeout_add(1200, self.poll)
+            self.show_all()
+
+        def load_accent(self):
+            m = re.search(r"@define-color primary #([0-9A-Fa-f]{6})", read(f"{CFG}/waybar/colors.css"))
+            if m:
+                r, g, b = (int(m.group(1)[i:i + 2], 16) / 255 for i in (0, 2, 4))
+                if 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.45:      # day accent: lift it for the black pill
+                    r, g, b = (c + (1 - c) * 0.45 for c in (r, g, b))
+                self.accent = (r, g, b)
+
+        # events
+        def poll(self):
+            try:
+                items = notifications(True, True)
+            except Exception:
+                items = []
+            dnd = "do-not-disturb" in sh("makoctl mode")
+            for n in sorted((n for n in items if n["id"] > self.seen), key=lambda n: n["id"]):
+                self.seen = max(self.seen, n["id"])
+                if dnd: continue
+                if n["app"] == "luna-osd":
+                    self.osd("ws", n["summary"]); continue
+                self.queue.append(n)
+            if shutil_which("playerctl"):
+                st = sh("playerctl status 2>/dev/null", 2)
+                t = sh("playerctl metadata --format '{{title}}' 2>/dev/null", 2) if st == "Playing" else ""
+                a = sh("playerctl metadata --format '{{artist}}' 2>/dev/null", 2) if t else ""
+                self.media = (t, a) if t else None
+            if self.mode in ("idle", "media") and self.queue:
+                self.next()
+            elif self.mode in ("idle", "media"):
+                self.mode = "media" if self.media else "idle"
+            return True
+
+        def next(self):
+            if self.queue:
+                n = self.queue.pop(0)
+                self.mode, self.content, self.until = "notify", n, time.monotonic() + 4.2
+                self.content["pix"] = self.icon_for(n)
+                if luna_conf("SOUNDS", "1") == "1":
+                    run("luna sound notify")
+            else:
+                self.mode, self.content = ("media" if self.media else "idle"), None
+
+        def osd(self, kind, val, muted=False):
+            if self.mode == "notify" and kind != "ws":
+                self.queue.insert(0, self.content)      # come back to it after the OSD
+            self.mode, self.content, self.until = "osd", (kind, val, muted), time.monotonic() + 1.5
+
+        def icon_for(self, n):
+            theme = Gtk.IconTheme.get_default()
+            ic = n.get("icon") or ""
+            try:
+                if ic.startswith("file://"): ic = ic[7:]
+                if ic.startswith("/") and os.path.exists(ic):
+                    from gi.repository import GdkPixbuf
+                    return GdkPixbuf.Pixbuf.new_from_file_at_scale(ic, 40, 40, True)
+                for name in (ic, (n.get("app") or "").lower()):
+                    if name and theme.has_icon(name):
+                        return theme.load_icon(name, 40, Gtk.IconLookupFlags.FORCE_SIZE)
+            except GLib.Error:
+                pass
+            return None
+
+        def click(self, w, ev):
+            if self.mode == "notify":
+                self.mode, self.queue = "idle", []
+                command("show sidebar")
+            elif self.mode == "media":
+                run("playerctl play-pause")
+            return True
+
+        # animation: critically-damped spring toward the mode's size
+        def frame(self):
+            now = time.monotonic()
+            if self.mode in ("notify", "osd") and now > self.until:
+                self.next()
+            tw, th = self.SIZES[self.mode]
+            moving = False
+            for a, v in (("w", "vw"), ("h", "vh")):
+                x, t = getattr(self, a), (tw if a == "w" else th)
+                vel = getattr(self, v) * 0.62 + (t - x) * 0.2
+                setattr(self, v, vel); setattr(self, a, x + vel)
+                moving |= abs(t - x) > 0.4 or abs(vel) > 0.05
+            self.tick_n += 1
+            mm = time.strftime("%H:%M")
+            if moving or (self.mode == "media" and self.tick_n % 3 == 0) or mm != self.last_min:
+                self.last_min = mm
+                self.da.queue_draw()
+                rect = (int((self.SW - self.w) / 2), 0, int(self.w) + 1, int(self.h) + 1)
+                if rect != self.last_rect:
+                    self.last_rect = rect
+                    gw = self.get_window()
+                    if gw:
+                        gw.input_shape_combine_region(cairo.Region(cairo.RectangleInt(*rect)), 0, 0)
+            return True
+
+        def text(self, cr, s, x, y, w, size, weight=400, rgba=(1, 1, 1, 1), center=False):
+            lay = PangoCairo.create_layout(cr)
+            fd = Pango.FontDescription(f"Nunito, Symbols Nerd Font {size}"); fd.set_weight(weight)
+            lay.set_font_description(fd); lay.set_text(s, -1)
+            lay.set_width(int(w * Pango.SCALE)); lay.set_ellipsize(Pango.EllipsizeMode.END)
+            if center: lay.set_alignment(Pango.Alignment.CENTER)
+            cr.set_source_rgba(*rgba); cr.move_to(x, y); PangoCairo.show_layout(cr, lay)
+            return lay.get_pixel_size()[1]
+
+        def draw(self, w, cr):
+            cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+            W, H = self.w, self.h; x0 = (self.SW - W) / 2; r = min(H / 2, 28)
+            cr.new_sub_path()
+            for cx, cy, a0 in ((x0 + W - r, r, -90), (x0 + W - r, H - r, 0), (x0 + r, H - r, 90), (x0 + r, r, 180)):
+                cr.arc(cx, cy, r, math.radians(a0), math.radians(a0 + 90))
+            cr.close_path(); cr.set_source_rgba(0.035, 0.04, 0.047, 0.97); cr.fill()
+            tw, th = self.SIZES[self.mode]
+            a = max(0.0, 1 - (abs(tw - W) + abs(th - H)) / 70)      # content fades in as the pill settles
+            if a <= 0.02: return False
+            ac = self.accent
+            if self.mode == "idle":
+                self.text(cr, time.strftime("%H:%M"), x0, (H - 16) / 2, W, 10.5, 500, (1, 1, 1, .88 * a), True)
+            elif self.mode == "media":
+                t = time.monotonic()
+                for i in range(3):
+                    bh = 6 + 8 * (0.5 + 0.5 * math.sin(t * (5 + i * 1.7) + i))
+                    cr.rectangle(x0 + 16 + i * 6, (H - bh) / 2, 3.5, bh)
+                cr.set_source_rgba(*ac, a); cr.fill()
+                title, artist = self.media or ("", "")
+                self.text(cr, f"{title}  ·  {artist}" if artist else title, x0 + 44, (H - 16) / 2, W - 60, 10, 500, (1, 1, 1, a))
+            elif self.mode == "osd":
+                kind, val, muted = self.content
+                if kind == "ws":
+                    self.text(cr, f"Рабочий стол {val}", x0, (H - 18) / 2, W, 11.5, 600, (1, 1, 1, a), True)
+                    return False
+                glyph = (I["mute"] if muted else I["vol"]) if kind == "vol" else I["sun"]
+                self.text(cr, glyph, x0 + 18, (H - 18) / 2, 24, 12, 400, (*ac, a))
+                bx, bw, by = x0 + 50, W - 112, H / 2 - 3
+                cr.rectangle(bx, by, bw, 6); cr.set_source_rgba(1, 1, 1, .16 * a); cr.fill()
+                frac = 0 if muted else max(0, min(1, int(val) / 100))
+                cr.rectangle(bx, by, bw * frac, 6); cr.set_source_rgba(*ac, a); cr.fill()
+                self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (1, 1, 1, .9 * a))
+            elif self.mode == "notify":
+                n = self.content; ix = x0 + 18
+                pix = n.get("pix")
+                if pix:
+                    cr.save(); cr.arc(ix + 20, H / 2, 20, 0, 2 * math.pi); cr.clip()
+                    Gdk.cairo_set_source_pixbuf(cr, pix, ix, H / 2 - 20); cr.paint_with_alpha(a); cr.restore()
+                else:
+                    cr.arc(ix + 20, H / 2, 20, 0, 2 * math.pi); cr.set_source_rgba(*ac, .25 * a); cr.fill()
+                    self.text(cr, I["bell"], ix, H / 2 - 10, 40, 12, 400, (*ac, a), True)
+                tx, twd = ix + 54, W - 54 - 36
+                app = n.get("app") or ""
+                if app: self.text(cr, app, tx, 13, twd, 8.5, 600, (*ac, .95 * a))
+                self.text(cr, n.get("summary", ""), tx, 29 if app else 20, twd, 11, 600, (1, 1, 1, a))
+                body = " ".join((n.get("body") or "").split())
+                if body: self.text(cr, body, tx, 50 if app else 44, twd, 9.5, 400, (0.75, 0.8, 0.84, a))
+            return False
+
+        def reload(self):
+            self.load_accent(); self.da.queue_draw()
+
     panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start()}
+    island = [None]
+    if os.environ.get("LUNA_ISLAND", "1") != "0":
+        try:
+            island[0] = Island()
+        except Exception as e:
+            print("island:", e, file=sys.stderr)
 
     def command(line):
         parts = line.split()
         if not parts:
             return
         op, what = parts[0], (parts[1] if len(parts) > 1 else "")
+        if op == "island":
+            isl = island[0]
+            if not isl: return
+            if what == "notify": isl.poll()
+            elif what == "osd" and len(parts) >= 4:
+                isl.osd(parts[2], parts[3], len(parts) > 4 and parts[4] == "1")
+            return
         if op == "reload":
-            load_css(); return
+            load_css()
+            if island[0]: island[0].reload()
+            return
         if op == "hide":
             for p in panels.values(): p.close_panel()
             return
@@ -1023,6 +1233,7 @@ undershoot, overshoot { background: none; }
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, lambda: (load_css(), True)[1])
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, lambda: (Gtk.main_quit(), False)[1])
     Gtk.main()
+    sh("makoctl mode -r island")         # mako draws its own popups again
     for f in (FIFO, PIDF):
         try: os.unlink(f)
         except OSError: pass
@@ -1043,7 +1254,7 @@ def avatar_png(out, name, color="4FC3F0", size=256):
     cr.arc(c, c, c - size * 0.035, 0, 6.2832); cr.set_line_width(size * 0.05)
     cr.set_source_rgb(r, g, b); cr.stroke()
     letter = (name.strip()[:1] or "?").upper()
-    cr.select_font_face("Roboto", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.select_font_face("Nunito", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
     cr.set_font_size(size * 0.44)
     ext = cr.text_extents(letter)
     cr.move_to(c - ext.x_advance / 2, c - (ext.y_bearing + ext.height / 2))
@@ -1121,7 +1332,18 @@ if __name__ == "__main__":
         if alive():
             sys.exit(0)
         ui()
-    elif args[0] in ("toggle", "show", "hide", "reload"):
+    elif args[0] in ("toggle", "show", "hide", "reload", "island"):
         client(args)
+    elif args[0] in ("vol", "bri"):       # media keys: change it, then show it on the island
+        act = args[1] if len(args) > 1 else ""
+        if args[0] == "vol":
+            sh({"up": "wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+", "down": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-",
+                "mute": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"}.get(act, "true"))
+            v, muted, ok = volume()
+            if ok: client(["island", "osd", "vol", str(round(v * 100)), "1" if muted else "0"])
+        else:
+            sh({"up": "brightnessctl -e4 -n2 set 5%+", "down": "brightnessctl -e4 -n2 set 5%-"}.get(act, "true"))
+            b = brightness()
+            if b is not None: client(["island", "osd", "bri", str(b), "0"])
     else:
         print(__doc__); sys.exit(1)

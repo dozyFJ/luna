@@ -87,7 +87,7 @@ def main():
         if os.path.exists(os.path.expanduser("~/.config/luna/perf")) else False
 
     css = "".join(f"@define-color {k} #{v};" for k, v in P.items()) + """
-* { font-family: Roboto, "Symbols Nerd Font", sans-serif; }
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
 window { background-color: transparent; }
 label { color: @on_surface; }
 .brand { font-size: 22px; font-weight: 300; color: white; }
@@ -391,7 +391,7 @@ scrolledwindow, viewport { background-color: transparent; border: none; }
         cr.arc(c, c, c - 2, 0, 6.2832); cr.set_source_rgb(r * 0.28, g * 0.28, b * 0.32); cr.fill()
         cr.arc(c, c, c - 4, 0, 6.2832); cr.set_line_width(5); cr.set_source_rgb(r, g, b); cr.stroke()
         letter = (st["name"].strip()[:1] or "").upper()
-        cr.select_font_face("Roboto", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+        cr.select_font_face("Nunito", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
         if letter:
             cr.set_font_size(42); e = cr.text_extents(letter)
             cr.move_to(c - e.x_advance / 2, c - (e.y_bearing + e.height / 2))
@@ -490,7 +490,7 @@ scrolledwindow, viewport { background-color: transparent; border: none; }
 
     def done(result):
         if result.get("ok"):
-            fin_t.set_text(f"Привет, {st['name'].split()[0]}!"); fin_s.set_text("Всё готово. Добро пожаловать в LUNA.")
+            fin_t.set_text(f"Привет, {st['name'].split()[0]}!"); fin_s.set_text("Всё готово. Открываем ваш рабочий стол…")
             level[0] = 0.36
             GLib.timeout_add(2600, lambda: (Gtk.main_quit(), False)[1])
         else:

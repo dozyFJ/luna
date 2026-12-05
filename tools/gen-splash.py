@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
-FONT_DIR = Path("/usr/share/fonts/TTF")
+FONT_DIR = Path("/usr/share/fonts/ttf-nunito")
 PERIOD = 1024          # px; the script stretches it to the screen width
 TILE_W = 2 * PERIOD
 TILE_H = 1500
@@ -73,8 +73,8 @@ def spaced(d, cx, y, text, font, track, fill):
 
 
 def wordmark(p):
-    big = ImageFont.truetype(str(FONT_DIR / "Roboto-Light.ttf"), 150)
-    small = ImageFont.truetype(str(FONT_DIR / "Roboto-Regular.ttf"), 32)
+    big = ImageFont.truetype(str(FONT_DIR / "Nunito-Light.ttf"), 150)
+    small = ImageFont.truetype(str(FONT_DIR / "Nunito-Regular.ttf"), 32)
     w, h = 760, 300
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))

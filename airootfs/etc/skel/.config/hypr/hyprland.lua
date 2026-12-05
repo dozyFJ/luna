@@ -131,6 +131,8 @@ hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },
 hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" },      blur = true })
 hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true })
+-- notification island drops in from the top edge
+hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide top" })
 hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start)$" }, blur = true })
 
 hl.window_rule({
@@ -230,8 +232,8 @@ for _, m in ipairs({ mod, "ALT" }) do
 end
 
 local media = { locked = true, repeating = true }
-key("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), media)
-key("XF86AudioLowerVolume",  hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"), media)
-key("XF86AudioMute",         hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"), media)
-key("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%+"), media)
-key("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl -e4 -n2 set 5%-"), media)
+key("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("luna-shell vol up"), media)
+key("XF86AudioLowerVolume",  hl.dsp.exec_cmd("luna-shell vol down"), media)
+key("XF86AudioMute",         hl.dsp.exec_cmd("luna-shell vol mute"), media)
+key("XF86MonBrightnessUp",   hl.dsp.exec_cmd("luna-shell bri up"), media)
+key("XF86MonBrightnessDown", hl.dsp.exec_cmd("luna-shell bri down"), media)

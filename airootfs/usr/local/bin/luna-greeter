@@ -104,7 +104,7 @@ def main():
     P = palette()
     rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
     css = "".join(f"@define-color {k} #{v};" for k, v in P.items()) + """
-* { font-family: Roboto, "Symbols Nerd Font", sans-serif; }
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
 window { background-color: #1B3440; }
 label { color: white; }
 .time { font-size: 104px; font-weight: 300; }
@@ -173,7 +173,7 @@ button label { color: inherit; }
                 Gdk.cairo_set_source_pixbuf(cr, pb, pad, pad); cr.paint()
             else:
                 cr.set_source_rgb(r * .28, g * .28, b * .32); cr.paint()
-                cr.select_font_face("Roboto", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                cr.select_font_face("Nunito", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
                 cr.set_font_size(size * 0.42); t = u["name"][:1].upper(); e = cr.text_extents(t)
                 cr.move_to(c - e.x_advance / 2, c - (e.y_bearing + e.height / 2))
                 cr.set_source_rgb(min(1, r * .35 + .65), min(1, g * .35 + .65), min(1, b * .35 + .65)); cr.show_text(t)

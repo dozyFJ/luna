@@ -113,6 +113,7 @@ pavucontrol
 pcsclite
 pipewire
 pipewire-pulse
+playerctl
 plymouth
 power-profiles-daemon
 ppp
@@ -146,6 +147,7 @@ tpm2-tools
 tpm2-tss
 ttf-jetbrains-mono
 ttf-nerd-fonts-symbols
+ttf-nunito
 ttf-roboto
 udftools
 usbmuxd
