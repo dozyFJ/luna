@@ -44,7 +44,6 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
     hl.exec_cmd("luna taskwatch")
     hl.exec_cmd("luna-shell daemon")
-    hl.exec_cmd("luna drawer-daemon")
     hl.exec_cmd("luna theme-daemon")
     hl.exec_cmd("luna edges")
     hl.exec_cmd("luna sound startup")
@@ -131,7 +130,7 @@ hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },
 hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" },      blur = true })
 hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true })
-hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc)$" }, blur = true })
+hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start)$" }, blur = true })
 
 hl.window_rule({
     name  = "suppress-maximize-events",
@@ -150,11 +149,13 @@ local function key(k, d, o) hl.bind(k, d, o) end
 
 for _, m in ipairs({ mod, "ALT" }) do      -- ALT: handy in a VM where Win goes to the host
     key(m .. " + Return", hl.dsp.exec_cmd(terminal))
-    key(m .. " + D",      hl.dsp.exec_cmd("luna drawer"))     -- app drawer (grid)
+    key(m .. " + D",      hl.dsp.exec_cmd("luna-shell toggle start"))   -- Start menu
     key(m .. " + T",      hl.dsp.exec_cmd("luna theme toggle"))
 end
 
 key(mod .. " + Space", hl.dsp.exec_cmd(launcher))           -- quick search (fuzzel)
+-- tap Win alone: Start menu (like Windows)
+key("SUPER + SUPER_L", hl.dsp.exec_cmd("luna-shell toggle start"), { release = true })
 key(mod .. " + E",     hl.dsp.exec_cmd(files))
 key(mod .. " + B",     hl.dsp.exec_cmd(browser))
 key(mod .. " + Q",     hl.dsp.window.close())

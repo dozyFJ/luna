@@ -675,7 +675,47 @@ perf() {
     fi
 }
 
+# ── developer loop: pull fresh files from the build host, no ISO rebuild ──
+# Only runs when typed by hand. The host serves them (scratchpad/devpush.ps1);
+# inside QEMU user networking the host is 10.0.2.2.
+DEV_URL=${LUNA_DEV_URL:-http://10.0.2.2:8765}
+dev_pull() {
+    local tmp; tmp=$(mktemp -d)
+    if ! curl -fsSm60 "$DEV_URL/ov.tgz" -o "$tmp/ov.tgz"; then
+        echo "luna dev: no host at $DEV_URL" >&2; rm -rf "$tmp"; return 1
+    fi
+    sudo tar -xzf "$tmp/ov.tgz" -C / --no-same-owner --no-overwrite-dir || { rm -rf "$tmp"; return 1; }
+    rm -rf "$tmp"
+    # refresh the user's copy of skel (keeps ~/.config/luna state)
+    (cd /etc/skel && find . -type f ! -path './.config/luna/*' -print0 | xargs -0 -r cp --parents -f -t "$HOME")
+    if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        luna theme apply >/dev/null 2>&1
+        hyprctl reload >/dev/null
+        pkill -x waybar; setsid -f waybar >/dev/null 2>&1
+        luna-shell hide >/dev/null 2>&1; pkill -f 'luna-shell daemon'; setsid -f luna-shell daemon >/dev/null 2>&1
+        notify-send -a LUNA -t 1500 "LUNA dev" "Файлы обновлены"
+    fi
+    echo "luna dev: updated $(date +%T)"
+}
+dev() {
+    case ${1:-pull} in
+        pull) dev_pull ;;
+        watch)   # pull every time the host publishes a new stamp
+            local last="" s
+            echo "luna dev: watching $DEV_URL (Ctrl+C to stop)"
+            while :; do
+                s=$(curl -fsm2 "$DEV_URL/stamp" 2>/dev/null)
+                if [ -n "$s" ] && [ "$s" != "$last" ]; then
+                    dev_pull; last=$s
+                fi
+                sleep 1.5
+            done ;;
+        *) echo "usage: luna dev pull|watch" >&2; return 1 ;;
+    esac
+}
+
 case ${1:-} in
+    dev) dev "$2" ;;
     perf) shift; perf "$@" ;;
     pin) pin "$2" ;;
     open) open_app "$2" ;;
@@ -684,7 +724,7 @@ case ${1:-} in
     theme) shift; theme_cmd "$@" ;;
     theme-daemon) daemon ;;
     dock) dock ;;
-    drawer) drawer ;;
+    drawer) exec luna-shell toggle start ;;     # Start menu (nwg-drawer kept as `luna drawer-daemon`)
     drawer-daemon) palette "$(applied)"; drawer_daemon ;;
     ws) shift; ws "$@" ;;
     edges) edges ;;

@@ -19,13 +19,13 @@
     "image#start": {
         "path": "/usr/share/luna/start.svg",
         "size": 28,
-        "on-click": "luna drawer",
+        "on-click": "luna-shell toggle start",
         "tooltip": false
     },
 
     "custom/search": {
         "format": "   Поиск",
-        "on-click": "fuzzel",
+        "on-click": "luna-shell toggle start",
         "tooltip": false
     },
 

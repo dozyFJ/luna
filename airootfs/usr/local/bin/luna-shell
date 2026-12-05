@@ -3,6 +3,7 @@
 
   luna-shell toggle sidebar   left panel: clock, calendar, events, notifications
   luna-shell toggle cc        control centre card in the middle of the screen
+  luna-shell toggle start     Start menu: search, pinned apps, all apps, recent, power
   luna-shell hide | reload    hide both | re-read theme colours
   luna-shell daemon           the resident process (started by Hyprland)
 
@@ -156,7 +157,8 @@ def ui():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("GtkLayerShell", "0.1")
-    from gi.repository import Gtk, Gdk, GLib, GtkLayerShell as LS
+    from gi.repository import Gtk, Gdk, GLib, Gio, Pango, GtkLayerShell as LS
+    import shlex
 
     CSS = """
 * { font-family: Roboto, "Symbols Nerd Font", sans-serif; }
@@ -211,6 +213,22 @@ entry:focus { box-shadow: inset 0 0 0 2px @primary; }
 .notif { background-color: @surface_container_high; border-radius: 18px; padding: 10px 12px; }
 .notif .app { font-size: 11px; color: @primary; font-weight: 600; }
 .notif .sum { font-weight: 600; }
+#backdrop-start { background-color: alpha(black, 0.10); }
+.startcard { padding: 22px 22px 14px 22px; }
+entry.bigsearch { min-height: 46px; border-radius: 23px; font-size: 14px; }
+entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
+.pill { background-color: @surface_container_high; border-radius: 16px; padding: 4px 14px; }
+.apptile { padding: 12px 4px 10px 4px; border-radius: 18px; }
+.apptile label { font-size: 12px; }
+.approw { padding: 7px 12px; border-radius: 16px; }
+.approw.first { background-color: alpha(@primary, 0.14); }
+.letter { font-size: 13px; font-weight: 600; color: @primary; margin: 10px 12px 2px 12px; }
+.startfoot { background-color: alpha(@surface_container_high, 0.75); border-radius: 22px; padding: 8px 8px 8px 10px; }
+.avatar { background-color: @primary_container; color: @on_primary_container; border-radius: 99px;
+          min-width: 34px; min-height: 34px; font-weight: 600; font-size: 15px; }
+menu { background-color: @surface_container_high; border-radius: 14px; padding: 6px; }
+menuitem { padding: 8px 14px; border-radius: 10px; color: @on_surface; }
+menuitem:hover { background-color: alpha(@primary, 0.16); }
 scrolledwindow, viewport { background-color: transparent; border: none; }
 undershoot, overshoot { background: none; }
 """
@@ -627,7 +645,271 @@ undershoot, overshoot { background: none; }
             if not self._quiet:
                 self._later("bri", f"brightnessctl -q set {int(s.get_value())}%")
 
-    panels = {"sidebar": Sidebar(), "cc": ControlCentre()}
+    # ── Start menu: search, pinned grid, all apps, recent, user + power ──
+    PINS, RECENT = f"{STATE}/start-pins.json", f"{STATE}/start-recent.json"
+    DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "thunar.desktop", "org.pulseaudio.pavucontrol.desktop",
+                    "pavucontrol.desktop", "nwg-look.desktop", "btop.desktop", "htop.desktop", "nvim.desktop",
+                    "vim.desktop", "thunar-settings.desktop", "xfce4-about.desktop"]
+
+    def jload(path, default):
+        try:
+            return json.load(open(path))
+        except (OSError, ValueError):
+            return default
+
+    def jsave(path, value):
+        os.makedirs(STATE, exist_ok=True)
+        json.dump(value, open(path, "w"), ensure_ascii=False)
+
+    def app_icon(a, size):
+        img = Gtk.Image.new_from_gicon(a.get_icon(), Gtk.IconSize.DIALOG) if a.get_icon() \
+            else Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(size)
+        return img
+
+    class Start(Panel):
+        def __init__(self):
+            super().__init__("start", Gtk.Align.CENTER, Gtk.Align.END, 640)
+            self.card.set_margin_bottom(72)                 # sits just above the taskbar
+            self.card.get_style_context().add_class("startcard")
+            self.apps, self.by_id = [], {}
+
+            self.search = Gtk.Entry(placeholder_text="Поиск приложений")
+            self.search.get_style_context().add_class("bigsearch")
+            self.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
+            self.search.connect("changed", self.on_search)
+            self.search.connect("activate", self.launch_first)
+            self.card.pack_start(self.search, False, False, 0)
+
+            self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
+                                   transition_duration=180)
+            self.stack.set_size_request(-1, 470)
+            self.card.pack_start(self.stack, True, True, 0)
+
+            # home page: pinned + recent
+            home = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            hd = Gtk.Box()
+            hd.pack_start(L("Закреплённые", ("title",)), True, True, 8)
+            hd.pack_start(B(L(f"Все приложения  {I['right']}", ("small",), 0.5), ("pill",), self.show_apps), False, False, 0)
+            home.pack_start(hd, False, False, 4)
+            self.pin_grid = Gtk.Grid(column_homogeneous=True, row_spacing=4, column_spacing=4)
+            home.pack_start(self.pin_grid, False, False, 0)
+            rl = L("Недавние", ("title",)); rl.set_margin_start(8)
+            home.pack_start(rl, False, False, 8)
+            self.rec_grid = Gtk.Grid(column_homogeneous=True, row_spacing=4, column_spacing=8)
+            home.pack_start(self.rec_grid, False, False, 0)
+            self.stack.add_named(home, "home")
+
+            # all apps, A–Я
+            allp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            ah = Gtk.Box(spacing=6)
+            ah.pack_start(B(L(f"{I['left']}  Назад", ("small",), 0.5), ("pill",), self.show_home), False, False, 0)
+            ah.pack_start(L("Все приложения", ("title",)), True, True, 8)
+            allp.pack_start(ah, False, False, 4)
+            self.all_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc.add(self.all_list)
+            allp.pack_start(sc, True, True, 0)
+            self.stack.add_named(allp, "all")
+
+            # search results
+            res = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            res.pack_start(L("Лучшие совпадения", ("title",)), False, False, 8)
+            self.res_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            sc2 = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc2.add(self.res_list)
+            res.pack_start(sc2, True, True, 0)
+            self.stack.add_named(res, "search")
+
+            # power actions (shown above the footer)
+            self.power_row = Gtk.Box(spacing=8, homogeneous=True)
+            for icon, text, cmd in ((I["lock"], "Блокировка", "hyprlock"),
+                                    (I["logout"], "Выйти", "hyprctl dispatch 'hl.dsp.exit()'"),
+                                    (I["reboot"], "Перезагрузка", "systemctl reboot"),
+                                    (I["power"], "Выключить", "systemctl poweroff")):
+                bx = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
+                bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text, ("small",)), False, False, 0)
+                self.power_row.pack_start(B(bx, ("tile",), lambda c=cmd: self.do(c)), True, True, 0)
+            self.card.pack_start(self.power_row, False, False, 0)
+
+            # footer: user + power
+            foot = Gtk.Box(spacing=10); foot.get_style_context().add_class("startfoot")
+            try:
+                import pwd
+                pw = pwd.getpwuid(os.getuid())
+                name = (pw.pw_gecos.split(",")[0] or pw.pw_name)
+            except Exception:
+                name = os.environ.get("USER", "luna")
+            av = L(name[:1].upper(), ("avatar",), 0.5)
+            foot.pack_start(av, False, False, 0)
+            foot.pack_start(L(name, ("title",)), True, True, 0)
+            foot.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-shell show cc"), "Центр управления"), False, False, 0)
+            foot.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
+            self.card.pack_start(foot, False, False, 0)
+
+        # data
+        def load_apps(self):
+            apps = [a for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()]
+            apps.sort(key=lambda a: a.get_display_name().casefold())
+            self.apps = apps
+            self.by_id = {a.get_id(): a for a in apps}
+
+        def pins(self):
+            p = jload(PINS, None)
+            if p is None:
+                p = []
+                for i in DEFAULT_PINS:
+                    if i in self.by_id and not ("pavucontrol" in i and any("pavucontrol" in x for x in p)):
+                        p.append(i)
+            return [i for i in p if i in self.by_id]
+
+        def toggle_pin(self, app_id):
+            p = self.pins()
+            p.remove(app_id) if app_id in p else p.append(app_id)
+            jsave(PINS, p[:18]); self.draw_home()
+
+        # widgets
+        def menu_for(self, a, ev):
+            m = Gtk.Menu()
+            for text, cb in (("Открыть", lambda *_: self.launch(a)),
+                             ("Открепить" if a.get_id() in self.pins() else "Закрепить в Пуске",
+                              lambda *_: self.toggle_pin(a.get_id()))):
+                it = Gtk.MenuItem(label=text); it.connect("activate", cb); m.append(it)
+            m.show_all(); m.attach_to_widget(self.card, None)
+            m.popup_at_pointer(ev)
+
+        def hook(self, b, a):
+            b.connect("clicked", lambda *_: self.launch(a))
+            b.connect("button-press-event",
+                      lambda w, ev: (self.menu_for(a, ev), True)[1] if ev.button == 3 else False)
+            b.set_tooltip_text(a.get_description() or a.get_display_name())
+            return b
+
+        def tile(self, a):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            box.pack_start(app_icon(a, 40), False, False, 0)
+            lab = L(a.get_display_name(), (), 0.5)
+            lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(11)
+            box.pack_start(lab, False, False, 0)
+            b = Gtk.Button(); b.add(box); b.get_style_context().add_class("apptile")
+            return self.hook(b, a)
+
+        def row(self, a, sub=None, first=False):
+            box = Gtk.Box(spacing=12)
+            box.pack_start(app_icon(a, 30), False, False, 0)
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            n = L(a.get_display_name()); n.set_ellipsize(Pango.EllipsizeMode.END)
+            txt.pack_start(n, False, False, 0)
+            if sub:
+                s = L(sub, ("muted", "small")); s.set_ellipsize(Pango.EllipsizeMode.END)
+                txt.pack_start(s, False, False, 0)
+            box.pack_start(txt, True, True, 0)
+            b = Gtk.Button(); b.add(box)
+            b.get_style_context().add_class("approw")
+            if first: b.get_style_context().add_class("first")
+            return self.hook(b, a)
+
+        def draw_home(self):
+            clear(self.pin_grid)
+            pins = self.pins()
+            for i, app_id in enumerate(pins[:18]):
+                self.pin_grid.attach(self.tile(self.by_id[app_id]), i % 6, i // 6, 1, 1)
+            if not pins:
+                self.pin_grid.attach(L("Правый клик по приложению → «Закрепить в Пуске»", ("muted", "small")), 0, 0, 6, 1)
+            self.pin_grid.show_all()
+            clear(self.rec_grid)
+            rec = [i for i in jload(RECENT, []) if i in self.by_id][:6]
+            for i, app_id in enumerate(rec):
+                a = self.by_id[app_id]
+                self.rec_grid.attach(self.row(a, a.get_generic_name() or "Недавно открыто"), i % 2, i // 2, 1, 1)
+            if not rec:
+                self.rec_grid.attach(L("Здесь появятся недавно открытые приложения", ("muted", "small")), 0, 0, 2, 1)
+            self.rec_grid.show_all()
+
+        def draw_all(self):
+            clear(self.all_list)
+            letter = None
+            for a in self.apps:
+                c = a.get_display_name()[:1].upper()
+                c = c if c.isalpha() else "#"
+                if c != letter:
+                    letter = c; self.all_list.pack_start(L(c, ("letter",)), False, False, 0)
+                self.all_list.pack_start(self.row(a), False, False, 0)
+            self.all_list.show_all()
+
+        # navigation
+        def show_home(self):
+            self.stack.set_visible_child_name("home")
+
+        def show_apps(self):
+            if not self.all_list.get_children():
+                self.draw_all()
+            self.stack.set_visible_child_name("all")
+
+        def toggle_power(self):
+            self.power_row.set_visible(not self.power_row.get_visible())
+
+        def matches(self, q):
+            q = q.casefold(); out = []
+            for a in self.apps:
+                name = a.get_display_name().casefold()
+                extra = " ".join(filter(None, [a.get_id(), a.get_executable(), a.get_description(),
+                                               getattr(a, "get_generic_name", lambda: "")() or "",
+                                               " ".join(a.get_keywords() or [])
+                                               if hasattr(a, "get_keywords") else ""])).casefold()
+                if name.startswith(q): out.append((0, a))
+                elif q in name: out.append((1, a))
+                elif q in extra: out.append((2, a))
+            return [a for _, a in sorted(out, key=lambda t: t[0])]
+
+        def on_search(self, e):
+            q = e.get_text().strip()
+            if not q:
+                self.show_home(); return
+            clear(self.res_list)
+            self.results = self.matches(q)[:30]
+            for i, a in enumerate(self.results):
+                self.res_list.pack_start(self.row(a, a.get_generic_name() or "Приложение", i == 0), False, False, 0)
+            if not self.results:
+                self.res_list.pack_start(L("Ничего не найдено", ("muted",)), False, False, 8)
+            self.res_list.show_all()
+            self.stack.set_visible_child_name("search")
+
+        def launch_first(self, *_):
+            if self.search.get_text().strip() and getattr(self, "results", None):
+                self.launch(self.results[0])
+
+        def launch(self, a):
+            app_id = a.get_id()
+            rec = [app_id] + [i for i in jload(RECENT, []) if i != app_id]
+            jsave(RECENT, rec[:8])
+            self.close_panel()
+            run(f"gtk-launch {shlex.quote(app_id[:-8] if app_id.endswith('.desktop') else app_id)}")
+
+        def do(self, cmd):
+            self.close_panel(); run(cmd)
+
+        def on_key(self, w, ev):
+            if ev.keyval == Gdk.KEY_Escape:
+                if self.search.get_text():
+                    self.search.set_text("")
+                elif self.stack.get_visible_child_name() != "home":
+                    self.show_home()
+                else:
+                    self.close_panel()
+                return True
+            return False
+
+        def refresh(self):
+            self.load_apps()
+            clear(self.all_list)
+            self.search.set_text("")
+            self.stack.set_visible_child_name("home")
+            self.draw_home()
+
+        def after_show(self):
+            self.power_row.hide()
+            self.search.grab_focus()
+
+    panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start()}
 
     def command(line):
         parts = line.split()
@@ -649,11 +931,15 @@ undershoot, overshoot { background: none; }
         p.open_panel()
         snap = os.environ.get("LUNA_SHELL_SNAP")          # debug: save a picture of the panel
         if snap:
+            tries = [0]
             def shot():
-                gw = p.get_window(); w, h = gw.get_width(), gw.get_height()
-                Gdk.pixbuf_get_from_window(gw, 0, 0, w, h).savev(f"{snap}-{what}.png", "png", [], [])
-                return False
-            GLib.timeout_add(900, shot)
+                tries[0] += 1
+                gw = p.get_window()
+                pb = gw and Gdk.pixbuf_get_from_window(gw, 0, 0, gw.get_width(), gw.get_height())
+                if pb:
+                    pb.savev(f"{snap}-{what}.png", "png", [], [])
+                return not pb and tries[0] < 20
+            GLib.timeout_add(1200, shot)
 
     # FIFO: keep our own writer open so reads never hit EOF
     if os.path.exists(FIFO):
