@@ -497,6 +497,7 @@ undershoot, overshoot { background: none; }
             super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.CENTER, 440)
             head = Gtk.Box(spacing=4)
             head.pack_start(L("Центр управления", ("title",)), True, True, 6)
+            head.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-settings"), "Все настройки"), False, False, 0)
             head.pack_start(B(I["cam"], ("iconbtn",), self.shot, "Снимок области"), False, False, 0)
             head.pack_start(B(I["lock"], ("iconbtn",), lambda: self.do("hyprlock"), "Заблокировать"), False, False, 0)
             head.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
@@ -675,7 +676,8 @@ undershoot, overshoot { background: none; }
     class Start(Panel):
         def __init__(self):
             super().__init__("start", Gtk.Align.CENTER, Gtk.Align.END, 640)
-            self.card.set_margin_bottom(0 if os.environ.get("LUNA_ISLAND", "1") != "0" else 60)  # above the island
+            on = os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0"
+            self.card.set_margin_bottom(0 if on else 12)    # the island reserves its own strip
             self.card.get_style_context().add_class("startcard")
             self.apps, self.by_id = [], {}
 
@@ -752,7 +754,7 @@ undershoot, overshoot { background: none; }
             me.pack_start(L(name, ("title",)), False, False, 0)
             foot.pack_start(B(me, ("pill-flat",), self.toggle_profiles, "Профили"), False, False, 0)
             foot.pack_start(Gtk.Box(), True, True, 0)
-            foot.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-shell show cc"), "Центр управления"), False, False, 0)
+            foot.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-settings"), "Настройки"), False, False, 0)
             foot.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
             self.card.pack_start(foot, False, False, 0)
 
@@ -1185,7 +1187,7 @@ undershoot, overshoot { background: none; }
 
     panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start()}
     island = [None]
-    if os.environ.get("LUNA_ISLAND", "1") != "0":
+    if os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0":
         try:
             island[0] = Island()
         except Exception as e:

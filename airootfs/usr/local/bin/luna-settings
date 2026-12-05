@@ -1,0 +1,1355 @@
+#!/usr/bin/env python3
+"""luna-settings — LUNA Settings (GTK3).
+
+  luna-settings [PAGE]     PAGE: home system network bluetooth personal apps accounts time updates about
+
+Windows 11 Settings structure (navigation on the left, search, a home page with cards, grouped
+rows with a control on the right) in the LUNA style. It drives the existing tools rather than
+duplicating them: `luna theme|perf|sound`, ~/.config/luna/luna.conf, wpctl, brightnessctl,
+iwctl, bluetoothctl, powerprofilesctl, timedatectl/localectl/hostnamectl (polkit asks for the
+password), xdg mime defaults via Gio, checkupdates.
+"""
+import datetime, json, os, pwd, re, grp, shlex, shutil, socket, subprocess, sys, threading, time
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
+STATE = f"{CFG}/luna"
+CONF = f"{STATE}/luna.conf"
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+THEMEDIR = os.environ.get("LUNA_THEMEDIR", "/usr/share/luna/themes")
+AVATAR_COLORS = ["4FC3F0", "B39DDB", "F48FB1", "80CBC4", "FFCC80", "C5E1A5"]
+
+G = dict(home="", pc="", wifi="", bt="", brush="", apps="", user="",
+         clock="", update="", info="", search="", right="", down="",
+         sun="󰖙", moon="", vol="", mute="", mic="", bell="", bolt="",
+         battery="", plug="", disk="", lock="", key="", globe="",
+         keyboard="", check="", plus="", trash="", eye="", desk="",
+         power="", reboot="", logout="", copy="", leaf="", rocket="",
+         gauge="", edge="", island="", eth="", folder="", pencil="",
+         star="", ext="", tag="")
+
+PAGES = [  # id, title, glyph, subtitle (home cards / search)
+    ("home", "Главная", G["home"], ""),
+    ("system", "Система", G["pc"], "Экран, звук, уведомления, питание, память"),
+    ("network", "Сеть и интернет", G["wifi"], "Wi‑Fi, кабель"),
+    ("bluetooth", "Bluetooth и устройства", G["bt"], "Наушники, мыши, клавиатуры"),
+    ("personal", "Персонализация", G["brush"], "Тема, день и ночь, обои"),
+    ("apps", "Приложения", G["apps"], "Приложения по умолчанию, установленные"),
+    ("accounts", "Учётные записи", G["user"], "Профиль, аватар, пароль, другие пользователи"),
+    ("time", "Время и язык", G["clock"], "Часовой пояс, язык, раскладки клавиатуры"),
+    ("updates", "Обновления", G["update"], "Обновление системы и приложений"),
+    ("about", "О системе", G["info"], "Устройство, процессор, память, версия"),
+]
+
+# search index: words -> page (Windows-style "find a setting")
+SEARCH = [
+    ("system", "Экран", "масштаб разрешение монитор dpi яркость scale"),
+    ("system", "Ночной свет", "тёплый тёплые цвета глаза hyprsunset ночь"),
+    ("system", "Яркость", "подсветка экран"),
+    ("system", "Звук", "громкость динамики наушники вывод микрофон ввод"),
+    ("system", "Системные звуки", "звук уведомлений запуск"),
+    ("system", "Не беспокоить", "уведомления тишина dnd"),
+    ("system", "Остров", "остров уведомления пилюля"),
+    ("system", "Режим питания", "энергосбережение производительность батарея"),
+    ("system", "Быстрый режим", "анимации размытие тени производительность"),
+    ("system", "Переключение столов у края", "рабочие столы край мышь"),
+    ("system", "Память", "диск хранилище место корзина"),
+    ("network", "Wi‑Fi", "беспроводная сеть интернет пароль подключиться"),
+    ("network", "Ethernet", "кабель проводная сеть"),
+    ("bluetooth", "Bluetooth", "наушники колонка мышь клавиатура сопряжение"),
+    ("personal", "Тема", "цвет акцент оформление обои океан"),
+    ("personal", "День и ночь", "тёмная светлая тема авто расписание"),
+    ("apps", "Приложения по умолчанию", "браузер почта видео музыка pdf файлы открывать"),
+    ("apps", "Установленные приложения", "список программы"),
+    ("accounts", "Аватар", "фото профиль цвет"),
+    ("accounts", "Пароль", "сменить пароль вход"),
+    ("accounts", "Другие пользователи", "добавить профиль пользователь семья"),
+    ("time", "Часовой пояс", "время дата регион"),
+    ("time", "Синхронизация времени", "ntp интернет время"),
+    ("time", "Язык системы", "русский английский украинский локаль"),
+    ("time", "Раскладки клавиатуры", "клавиатура язык ввода eng рус"),
+    ("updates", "Обновления", "pacman обновить пакеты"),
+    ("about", "О системе", "процессор память видеокарта ядро версия имя устройства"),
+    ("about", "Имя устройства", "переименовать компьютер hostname"),
+]
+
+
+# ── helpers (no GTK) ─────────────────────────────────────
+def sh(cmd, timeout=6):
+    try:
+        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout)
+        return r.stdout.strip()
+    except Exception:
+        return ""
+
+
+def run_ok(cmd, timeout=60):
+    """(ok, message) — for commands that may ask polkit for the password."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode == 0, (r.stderr or r.stdout).strip()
+    except Exception as e:
+        return False, str(e)
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, shell=isinstance(cmd, str), start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except OSError:
+        return False
+
+
+def read(path, default=""):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return default
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def conf_get(key, default):
+    m = re.search(rf"^{key}=(.*)$", read(CONF), re.M)
+    return m.group(1).strip() if m else default
+
+
+def conf_set(key, value):
+    s = read(CONF)
+    if re.search(rf"^{key}=", s, re.M):
+        s = re.sub(rf"^{key}=.*$", f"{key}={value}", s, flags=re.M)
+    else:
+        s = (s + "\n" if s else "") + f"{key}={value}"
+    write(CONF, s + "\n")
+
+
+def terminal(cmd, hold=True):
+    """Run something that needs a real terminal (sudo, passwd) — visible, never hidden."""
+    for t in ("kitty", "foot", "alacritty"):
+        if shutil.which(t):
+            args = {"kitty": ["kitty"] + (["--hold"] if hold else []), "foot": ["foot"] + (["-H"] if hold else []),
+                    "alacritty": ["alacritty", "--hold"] if hold else ["alacritty"]}[t]
+            spawn(args + ["-e", "sh", "-c", cmd]); return True
+    return False
+
+
+def size_text(n):
+    if n < 1024:
+        return f"{n} Б"
+    v = float(n)
+    for u in ("КБ", "МБ", "ГБ", "ТБ", "ПБ"):
+        v /= 1024
+        if v < 1024 or u == "ПБ":
+            t = f"{v:.0f}" if v >= 100 else f"{v:.1f}".rstrip("0").rstrip(".")
+            return t.replace(".", ",") + " " + u
+
+
+def plural(n, one, few, many):
+    n10, n100 = n % 10, n % 100
+    w = one if n10 == 1 and n100 != 11 else few if 2 <= n10 <= 4 and not 12 <= n100 <= 14 else many
+    return f"{n} {w}"
+
+
+def themes():
+    out = []
+    try:
+        names = sorted(f[:-8] for f in os.listdir(THEMEDIR) if f.endswith(".palette"))
+    except OSError:
+        names = []
+    names.sort(key=lambda i: (i != "ocean", i.startswith("flat_"), i))
+    for tid in names:
+        m = re.search(r'^NAME="?([^"\n]*)"?', read(f"{THEMEDIR}/{tid}.palette"), re.M)
+        out.append((tid, m.group(1) if m else tid))
+    return out
+
+
+def wifi_dev():
+    try:
+        for d in sorted(os.listdir("/sys/class/net")):
+            if os.path.isdir(f"/sys/class/net/{d}/wireless"):
+                return d
+    except OSError:
+        pass
+    return None
+
+
+def wired():
+    try:
+        return [d for d in os.listdir("/sys/class/net") if d != "lo" and not os.path.isdir(f"/sys/class/net/{d}/wireless")
+                and read(f"/sys/class/net/{d}/operstate") == "up"]
+    except OSError:
+        return []
+
+
+def wifi_state():
+    dev = wifi_dev()
+    if not dev:
+        return None
+    on = "blocked" not in (re.search(r"wlan\s+(\S+)", sh("rfkill -n -o TYPE,SOFT")) or [None, ""])[1]
+    out = re.sub(r"\x1b\[[0-9;]*m", "", sh(["iwctl", "station", dev, "show"], 5))
+    m = re.search(r"Connected network\s+(.+?)\s*$", out, re.M)
+    return dict(dev=dev, on=on, ssid=m.group(1).strip() if m else None)
+
+
+def wifi_scan(dev):
+    sh(["iwctl", "station", dev, "scan"], 8); time.sleep(1.2)
+    out = re.sub(r"\x1b\[[0-9;]*m", "", sh(["iwctl", "station", dev, "get-networks"], 8))
+    nets = []
+    for line in out.splitlines()[4:]:
+        m = re.match(r"\s*(>)?\s*(.+?)\s{2,}(psk|open|8021x|wep)\s+(\*+)", line)
+        if m:
+            nets.append(dict(ssid=m.group(2).strip(), sec=m.group(3), bars=len(m.group(4)), on=bool(m.group(1))))
+    return nets
+
+
+def known_networks():
+    out = re.sub(r"\x1b\[[0-9;]*m", "", sh(["iwctl", "known-networks", "list"], 5))
+    return {m.group(1).strip() for m in re.finditer(r"^\s+(.+?)\s{2,}(psk|open|8021x)\b", out, re.M)}
+
+
+def wpctl_devices(kind):
+    """kind: Sinks | Sources -> [(id, name, default)] from `wpctl status` (Audio section)."""
+    out, res, on = sh("wpctl status"), [], False
+    audio = out.split("Video")[0]
+    for line in audio.splitlines():
+        t = line.strip(" │├└─")
+        if t.startswith(kind + ":"):
+            on = True; continue
+        if on:
+            if re.match(r"^[A-Z][a-z]+:", t) or not t:
+                if res or not t:
+                    break
+                continue
+            m = re.match(r"(\*)?\s*(\d+)\.\s+(.+?)(\s+\[vol:.*)?$", t)
+            if m:
+                res.append((m.group(2), m.group(3).strip(), bool(m.group(1))))
+    return res
+
+
+def volume(target="@DEFAULT_AUDIO_SINK@"):
+    out = sh(f"wpctl get-volume {target}")
+    m = re.search(r"([\d.]+)", out)
+    return (round(float(m.group(1)) * 100) if m else None), "MUTED" in out
+
+
+def brightness():
+    parts = sh("brightnessctl -m -c backlight").split(",")
+    return int(parts[3][:-1]) if len(parts) >= 5 and parts[3].endswith("%") else None
+
+
+def battery():
+    base = "/sys/class/power_supply"
+    for b in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+        if b.startswith("BAT"):
+            return read(f"{base}/{b}/capacity"), read(f"{base}/{b}/status")
+    return None
+
+
+def bt_state():
+    if not shutil.which("bluetoothctl"):
+        return None
+    show = sh(["bluetoothctl", "show"], 4)
+    if not show or "No default controller" in show:
+        return None
+    return dict(on="Powered: yes" in show, name=(re.search(r"Alias: (.+)", show) or [None, "Bluetooth"])[1])
+
+
+def bt_devices():
+    out = []
+    for line in sh(["bluetoothctl", "devices"], 4).splitlines():
+        m = re.match(r"Device ([0-9A-F:]{17}) (.+)", line)
+        if not m:
+            continue
+        info = sh(["bluetoothctl", "info", m.group(1)], 4)
+        icon = (re.search(r"Icon: (\S+)", info) or [None, ""])[1]
+        out.append(dict(mac=m.group(1), name=m.group(2), icon=icon, paired="Paired: yes" in info,
+                        connected="Connected: yes" in info))
+    return sorted(out, key=lambda d: (not d["connected"], not d["paired"], d["name"].casefold()))
+
+
+def os_release():
+    d = {}
+    for line in read("/etc/os-release").splitlines():
+        k, _, v = line.partition("=")
+        d[k] = v.strip('"')
+    return d
+
+
+def mem_total():
+    m = re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))
+    return int(m.group(1)) * 1024 if m else 0
+
+
+def cpu_model():
+    m = re.search(r"model name\s*:\s*(.+)", read("/proc/cpuinfo"))
+    n = len(re.findall(r"^processor", read("/proc/cpuinfo"), re.M))
+    return (m.group(1).strip() if m else os.uname().machine) + (f" · {plural(n, 'поток', 'потока', 'потоков')}" if n else "")
+
+
+def gpu_model():
+    out = sh("lspci -mm 2>/dev/null")
+    for line in out.splitlines():
+        if re.search(r'"(VGA compatible controller|3D controller|Display controller)"', line):
+            parts = re.findall(r'"([^"]*)"', line)
+            if len(parts) >= 3:
+                return f"{parts[1]} {parts[2]}".replace("Corporation", "").strip()
+    return "—"
+
+
+def uptime_text():
+    try:
+        s = int(float(read("/proc/uptime").split()[0]))
+    except (ValueError, IndexError):
+        return "—"
+    d, h, m = s // 86400, s % 86400 // 3600, s % 3600 // 60
+    return " ".join(x for x in ((f"{d} д" if d else ""), (f"{h} ч" if h else ""), f"{m} мин") if x)
+
+
+def users():
+    out = []
+    for p in pwd.getpwall():
+        if 1000 <= p.pw_uid < 60000 and not p.pw_shell.endswith(("nologin", "false")):
+            out.append(p)
+    return out
+
+
+def is_admin(login):
+    try:
+        return login in grp.getgrnam("wheel").gr_mem or pwd.getpwnam(login).pw_gid == grp.getgrnam("wheel").gr_gid
+    except KeyError:
+        return False
+
+
+# ── UI ───────────────────────────────────────────────────
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import Gtk, Gdk, GLib, Gio, GdkPixbuf, Pango
+    GLib.set_prgname("luna-settings")
+    GLib.set_application_name("Настройки")
+
+    CSS = """
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
+window.ls { background-color: @surface; color: @on_surface; }
+label { color: @on_surface; }
+.muted, .muted label { color: @on_surface_variant; }
+.g { font-size: 15px; }
+button { background-image: none; background-color: transparent; border: none; box-shadow: none;
+         text-shadow: none; color: @on_surface; border-radius: 18px; padding: 6px 12px; min-height: 0;
+         transition: background-color 150ms cubic-bezier(0.2, 0, 0, 1); }
+button:hover { background-color: alpha(@primary, 0.14); }
+button:disabled label { color: alpha(@on_surface, 0.32); }
+button label { color: inherit; }
+.side { padding: 14px 6px 14px 12px; }
+.me { padding: 6px 10px 14px 10px; }
+.me .name { font-weight: 700; font-size: 15px; }
+.navrow { border-radius: 20px; padding: 9px 14px; }
+.navrow .g { color: @on_surface_variant; min-width: 24px; }
+.navrow.on { background-color: @secondary_container; }
+.navrow.on label { color: @on_secondary_container; }
+.content { background-color: @surface_container; border-radius: 26px; margin: 10px 10px 10px 4px; }
+.page { padding: 22px 30px 30px 30px; }
+.h1 { font-size: 28px; font-weight: 300; }
+.h2 { font-size: 14px; font-weight: 700; margin: 14px 4px 2px 4px; color: @on_surface_variant; }
+.group { background-color: @surface_container_high; border-radius: 22px; }
+.row { padding: 12px 16px; min-height: 40px; }
+.rowbtn { border-radius: 0; padding: 12px 16px; }
+.group > *:first-child, .group > *:first-child.rowbtn { border-top-left-radius: 22px; border-top-right-radius: 22px; }
+.group > *:last-child, .group > *:last-child.rowbtn { border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }
+.row .g, .rowbtn .g { color: @primary; min-width: 26px; font-size: 16px; }
+.row .t, .rowbtn .t { font-weight: 600; }
+.sep { background-color: alpha(@outline_variant, 0.6); min-height: 1px; margin: 0 16px; }
+.pill { background-color: @surface_container; border-radius: 18px; padding: 7px 14px; }
+.pill:hover { background-color: alpha(@primary, 0.16); }
+.accent { background-color: @primary; border-radius: 18px; padding: 8px 18px; }
+.accent label { color: @on_primary; font-weight: 700; }
+.accent:hover { background-color: alpha(@primary, 0.85); }
+.danger label { color: @error; }
+.seg { background-color: @surface_container; border-radius: 18px; padding: 3px; }
+.seg button { border-radius: 15px; padding: 6px 14px; }
+.seg button.on { background-color: @secondary_container; }
+.seg button.on label { color: @on_secondary_container; font-weight: 700; }
+switch { background-color: alpha(@on_surface, 0.16); border: none; border-radius: 99px; min-height: 26px; min-width: 48px;
+         background-image: none; box-shadow: none; }
+switch:checked { background-color: @primary; }
+switch slider { background-color: @on_surface_variant; border: none; border-radius: 99px; min-width: 20px; min-height: 20px;
+                margin: 3px; box-shadow: none; background-image: none; }
+switch:checked slider { background-color: @on_primary; }
+scale trough { min-height: 8px; border-radius: 4px; background-color: alpha(@on_surface, 0.14); background-image: none;
+               border: none; box-shadow: none; }
+scale highlight { background-color: @primary; background-image: none; border-radius: 4px; border: none; }
+scale slider { min-width: 20px; min-height: 20px; border-radius: 99px; background-color: @primary; background-image: none;
+               border: 3px solid @surface_container_high; box-shadow: none; margin: -7px 0; }
+entry { background-color: @surface_container; color: @on_surface; border: none; border-radius: 20px;
+        min-height: 40px; padding: 0 14px; box-shadow: none; caret-color: @primary; background-image: none; }
+entry:focus { box-shadow: inset 0 0 0 2px @primary; }
+entry image { color: @on_surface_variant; }
+.search entry, entry.search { background-color: @surface_container_high; }
+.card { background-color: @surface_container_high; border-radius: 22px; padding: 16px 18px; }
+.card:hover { background-color: alpha(@primary, 0.14); }
+.card .g { color: @primary; font-size: 18px; }
+.card .t { font-weight: 700; }
+.hero { background-image: linear-gradient(120deg, alpha(@primary_container, 0.95), alpha(@secondary_container, 0.8));
+        border-radius: 26px; padding: 22px 24px; }
+.hero label { color: @on_primary_container; }
+.hero .big { font-size: 24px; font-weight: 300; }
+.theme { border-radius: 20px; padding: 6px; }
+.theme.on { box-shadow: inset 0 0 0 3px @primary; }
+.swatch { border-radius: 99px; min-width: 34px; min-height: 34px; padding: 0; }
+.swatch.on { box-shadow: inset 0 0 0 3px @on_surface; }
+progressbar trough { min-height: 8px; border-radius: 4px; background-color: alpha(@on_surface, 0.12); border: none; }
+progressbar progress { min-height: 8px; border-radius: 4px; background-color: @primary; border: none; }
+menu { background-color: @surface_container_high; border-radius: 14px; padding: 6px; }
+menuitem { padding: 8px 14px; border-radius: 10px; color: @on_surface; }
+menuitem:hover { background-color: alpha(@primary, 0.16); }
+menuitem label { color: @on_surface; }
+dialog, .dlg { background-color: @surface_container; }
+dialog .dialog-action-area button { background-color: @surface_container_high; padding: 8px 18px; }
+dialog .dialog-action-area button.suggested-action { background-color: @primary; }
+dialog .dialog-action-area button.suggested-action label { color: @on_primary; }
+list, list row { background-color: transparent; }
+list row { border-radius: 14px; padding: 6px 10px; }
+list row:selected { background-color: alpha(@primary, 0.22); }
+list row:selected label { color: @on_surface; }
+.mono { font-family: "JetBrains Mono", monospace; font-size: 12px; }
+scrolledwindow, viewport { background-color: transparent; border: none; }
+undershoot, overshoot { background: none; }
+tooltip { background-color: @surface_container_high; border-radius: 10px; }
+tooltip label { color: @on_surface; }
+"""
+
+    def colors_css():
+        base = ("@define-color background #0F1417; @define-color surface #0F1417;"
+                "@define-color surface_container #1B2023; @define-color surface_container_high #262B2E;"
+                "@define-color on_surface #DFE3E7; @define-color on_surface_variant #BDC8CF;"
+                "@define-color primary #90DCFF; @define-color on_primary #003546;"
+                "@define-color primary_container #004D66; @define-color on_primary_container #C2E8FF;"
+                "@define-color secondary_container #344A52; @define-color on_secondary_container #CFE6F1;"
+                "@define-color outline #879298; @define-color outline_variant #3F484C; @define-color error #FFB4AB;")
+        return base + "\n" + read(f"{CFG}/waybar/colors.css")
+
+    provider = Gtk.CssProvider()
+
+    def load_css(*_):
+        try:
+            provider.load_from_data((colors_css() + CSS).encode())
+        except GLib.Error as e:
+            print("css:", e, file=sys.stderr)
+        return False
+
+    load_css()
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+    os.makedirs(f"{CFG}/waybar", exist_ok=True)
+    css_mon = Gio.File.new_for_path(f"{CFG}/waybar/colors.css").monitor_file(Gio.FileMonitorFlags.NONE, None)
+    css_mon.connect("changed", lambda *a: GLib.timeout_add(250, load_css))
+
+    # ── widget helpers ──
+    def css(w, *cls):
+        for c in cls:
+            w.get_style_context().add_class(c)
+        return w
+
+    def L(text="", cls=(), xalign=0.0, wrap=False):
+        lab = Gtk.Label(label=text, xalign=xalign)
+        for c in cls:
+            lab.get_style_context().add_class(c)
+        if wrap:
+            lab.set_line_wrap(True); lab.set_max_width_chars(60)
+        return lab
+
+    def B(text=None, glyph=None, cls=(), cb=None, tip=None):
+        b = Gtk.Button()
+        box = Gtk.Box(spacing=8)
+        if glyph:
+            box.pack_start(L(glyph, ("g",), 0.5), False, False, 0)
+        if text:
+            box.pack_start(L(text), False, False, 0)
+        b.add(box)
+        css(b, *cls)
+        if cb:
+            b.connect("clicked", lambda *_: cb())
+        if tip:
+            b.set_tooltip_text(tip)
+        return b
+
+    def clear(box):
+        for ch in box.get_children():
+            box.remove(ch); ch.destroy()
+
+    def bg(work, done=None):
+        """Run work() in a thread; done(result) back on the GTK thread."""
+        def t():
+            try:
+                r = work()
+            except Exception as e:
+                r = e
+            if done:
+                GLib.idle_add(lambda: (done(r), False)[1])
+        threading.Thread(target=t, daemon=True).start()
+
+    def group(*rows):
+        g = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "group")
+        for i, r in enumerate(rows):
+            if r is None:
+                continue
+            if i and g.get_children():
+                g.pack_start(css(Gtk.Box(), "sep"), False, False, 0)
+            g.pack_start(r, False, False, 0)
+        return g
+
+    def row(glyph, title, sub=None, widget=None, cb=None, chevron=True):
+        box = Gtk.Box(spacing=14)
+        box.pack_start(L(glyph or "", ("g",), 0.5), False, False, 0)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        tl = L(title, ("t",)); tb.pack_start(tl, False, False, 0)
+        subl = None
+        if sub is not None:
+            subl = L(sub, ("muted",), 0.0, True); tb.pack_start(subl, False, False, 0)
+        box.pack_start(tb, True, True, 0)
+        if widget is not None:
+            widget.set_valign(Gtk.Align.CENTER)
+            box.pack_end(widget, False, False, 0)
+        if cb:
+            if chevron and widget is None:
+                box.pack_end(L(G["right"], ("muted",), 0.5), False, False, 0)
+            b = css(Gtk.Button(), "rowbtn"); b.add(box); b.connect("clicked", lambda *_: cb())
+            b.sub, b.title = subl, tl
+            return b
+        w = css(Gtk.Box(), "row"); w.pack_start(box, True, True, 0); w.sub, w.title = subl, tl
+        return w
+
+    def switch(active, on_change):
+        s = Gtk.Switch(active=active)
+        s.connect("notify::active", lambda w, p: on_change(w.get_active()))
+        return s
+
+    def choice(options, current, on_change):
+        """Pill with the current value; a menu of (value, label) on click."""
+        b = css(Gtk.Button(), "pill")
+        lab = L(dict(options).get(current, str(current) if current is not None else "—"))
+        box = Gtk.Box(spacing=8); box.pack_start(lab, False, False, 0); box.pack_start(L(G["down"], ("muted",)), False, False, 0)
+        b.add(box)
+
+        def open_menu(*_):
+            m = Gtk.Menu()
+            for val, text in options:
+                it = Gtk.MenuItem(label=("✓  " if val == b.value else "     ") + text)
+                it.connect("activate", lambda _i, v=val, t=text: (setattr(b, "value", v), lab.set_text(t), on_change(v)))
+                m.append(it)
+            m.show_all(); m.popup_at_widget(b, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+        b.value = current
+        b.connect("clicked", open_menu)
+        return b
+
+    def seg(options, current, on_change):
+        box = css(Gtk.Box(spacing=2), "seg")
+        btns = {}
+
+        def pick(v):
+            for k, bb in btns.items():
+                (bb.get_style_context().add_class if k == v else bb.get_style_context().remove_class)("on")
+            on_change(v)
+        for val, text in options:
+            bb = Gtk.Button(label=text); btns[val] = bb
+            if val == current:
+                bb.get_style_context().add_class("on")
+            bb.connect("clicked", lambda _b, v=val: pick(v))
+            box.pack_start(bb, False, False, 0)
+        return box
+
+    def slider(lo, hi, value, on_change, width=240):
+        s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
+        s.set_draw_value(False); s.set_value(value); s.set_size_request(width, -1)
+        pending = [None]
+
+        def changed(w):
+            if pending[0]:
+                GLib.source_remove(pending[0])
+            pending[0] = GLib.timeout_add(120, lambda: (pending.__setitem__(0, None), on_change(int(w.get_value())), False)[2])
+        s.connect("value-changed", changed)
+        return s
+
+    def avatar_widget(size, path=None, letter="?", color="4FC3F0"):
+        path = path or next((p for p in (HOME + "/.face", f"/var/lib/luna/avatars/{pwd.getpwuid(os.getuid()).pw_name}.png")
+                             if os.path.exists(p)), None)
+        if path:
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True)
+                da = Gtk.DrawingArea(); da.set_size_request(size, size)
+
+                def draw(w, cr):
+                    cr.arc(size / 2, size / 2, size / 2, 0, 6.2832); cr.clip()
+                    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0); cr.paint()
+                da.connect("draw", draw)
+                return da
+            except GLib.Error:
+                pass
+        lab = L(letter.upper(), (), 0.5); lab.set_size_request(size, size)
+        return lab
+
+    # ── window ──
+    class Win(Gtk.Window):
+        def __init__(self, start):
+            super().__init__(title="Настройки")
+            css(self, "ls")
+            self.set_default_size(1080, 720)
+            self.set_icon_name("preferences-system")
+            self.page_id = None
+            root = Gtk.Box(); Gtk.Window.add(self, root)
+            side = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "side")
+            ss = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); ss.add(side); ss.set_size_request(270, -1)
+            root.pack_start(ss, False, False, 0)
+            me = pwd.getpwuid(os.getuid())
+            self.me_name = me.pw_gecos.split(",")[0] or me.pw_name
+            mb = css(Gtk.Box(spacing=12), "me")
+            mb.pack_start(avatar_widget(52, letter=self.me_name[:1]), False, False, 0)
+            mt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            mt.pack_start(L(self.me_name, ("name",)), False, False, 0)
+            mt.pack_start(L("Администратор" if is_admin(me.pw_name) else "Пользователь", ("muted",)), False, False, 0)
+            mb.pack_start(mt, True, True, 0)
+            side.pack_start(mb, False, False, 0)
+            self.search = Gtk.SearchEntry(placeholder_text="Найти параметр")
+            css(self.search, "search")
+            self.search.connect("search-changed", self.on_search)
+            self.search.connect("activate", self.on_search_go)
+            side.pack_start(self.search, False, False, 8)
+            self.nav = {}
+            for pid, title, glyph, _ in PAGES:
+                b = css(Gtk.Button(), "navrow")
+                box = Gtk.Box(spacing=12)
+                box.pack_start(L(glyph, ("g",), 0.5), False, False, 0); box.pack_start(L(title), False, False, 0)
+                b.add(box); b.connect("clicked", lambda _b, p=pid: self.show(p))
+                side.pack_start(b, False, False, 0); self.nav[pid] = b
+            right = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "content")
+            root.pack_start(right, True, True, 0)
+            self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            right.pack_start(self.scroll, True, True, 0)
+            self.page = None
+            self.connect("key-press-event", self.on_key)
+            self.show(start)
+
+        def on_key(self, w, ev):
+            ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+            if ev.keyval == Gdk.KEY_Escape and self.search.get_text():
+                self.search.set_text(""); return True
+            if ctrl and Gdk.keyval_to_lower(ev.keyval) in (Gdk.KEY_f, Gdk.KEY_Cyrillic_a):
+                self.search.grab_focus(); return True
+            if ctrl and Gdk.keyval_to_lower(ev.keyval) in (Gdk.KEY_q, Gdk.KEY_w, Gdk.KEY_Cyrillic_shorti, Gdk.KEY_Cyrillic_tse):
+                self.destroy(); return True
+            return False
+
+        def new_page(self, title, sub=None):
+            old = self.scroll.get_child()
+            if old is not None:
+                self.scroll.remove(old); old.destroy()
+            self.page = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "page")
+            self.page.set_size_request(560, -1)
+            self.page.set_hexpand(True); self.page.set_halign(Gtk.Align.FILL)
+            self.scroll.add(self.page)
+            self.page.pack_start(L(title, ("h1",)), False, False, 0)
+            if sub:
+                self.page.pack_start(L(sub, ("muted",), 0.0, True), False, False, 0)
+            self.scroll.get_vadjustment().set_value(0)
+            return self.page
+
+        def put(self, widget, title=None):
+            if title:
+                self.page.pack_start(L(title, ("h2",)), False, False, 0)
+            self.page.pack_start(widget, False, False, 0)
+            return widget
+
+        def show(self, pid):
+            if pid not in dict((p[0], p) for p in PAGES):
+                pid = "home"
+            self.page_id = pid
+            for k, b in self.nav.items():
+                (b.get_style_context().add_class if k == pid else b.get_style_context().remove_class)("on")
+            title = dict((p[0], p[1]) for p in PAGES)[pid]
+            self.set_title(f"{title} — Настройки" if pid != "home" else "Настройки")
+            getattr(self, "page_" + pid)()
+            self.scroll.show_all()
+
+        def refresh(self):
+            if self.page_id:
+                self.show(self.page_id)
+
+        def say(self, title, text):
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
+                                  buttons=Gtk.ButtonsType.OK, text=title)
+            css(d, "dlg")
+            if text:
+                d.format_secondary_text(text)
+            d.run(); d.destroy()
+
+        def ask_text(self, title, text, default="", password=False, ok="Готово"):
+            d = Gtk.Dialog(title=title, transient_for=self, modal=True); css(d, "dlg")
+            d.set_default_size(420, -1)
+            box = d.get_content_area(); box.set_spacing(10)
+            for m in ("start", "end", "top"):
+                getattr(box, f"set_margin_{m}")(22)
+            box.pack_start(L(title, ("t",)), False, False, 0)
+            if text:
+                box.pack_start(L(text, ("muted",), 0.0, True), False, False, 0)
+            e = Gtk.Entry(text=default, activates_default=True, visibility=not password)
+            box.pack_start(e, False, False, 6)
+            d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+            okb = d.add_button(ok, Gtk.ResponseType.OK); okb.get_style_context().add_class("suggested-action")
+            d.set_default_response(Gtk.ResponseType.OK)
+            aa = d.get_action_area(); aa.set_margin_bottom(16); aa.set_margin_end(16); aa.set_spacing(8)
+            d.show_all(); e.grab_focus()
+            r = d.run(); val = e.get_text(); d.destroy()
+            return val if r == Gtk.ResponseType.OK else None
+
+        def pick_from_list(self, title, items, current=None):
+            """Searchable list dialog (time zones and the like) -> value or None."""
+            d = Gtk.Dialog(title=title, transient_for=self, modal=True); css(d, "dlg")
+            d.set_default_size(460, 520)
+            box = d.get_content_area(); box.set_spacing(8)
+            for m in ("start", "end", "top"):
+                getattr(box, f"set_margin_{m}")(18)
+            box.pack_start(L(title, ("t",)), False, False, 0)
+            e = Gtk.SearchEntry(placeholder_text="Поиск"); box.pack_start(e, False, False, 0)
+            lb = Gtk.ListBox(); sw = Gtk.ScrolledWindow(); sw.add(lb); box.pack_start(sw, True, True, 0)
+            for val, text in items:
+                r = Gtk.ListBoxRow(); r.val = val; r.key = (val + " " + text).casefold()
+                r.add(L(text)); lb.add(r)
+                if val == current:
+                    lb.select_row(r)
+            lb.set_filter_func(lambda r: e.get_text().casefold() in r.key)
+            e.connect("search-changed", lambda *a: lb.invalidate_filter())
+            lb.connect("row-activated", lambda *a: d.response(Gtk.ResponseType.OK))
+            d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+            okb = d.add_button("Выбрать", Gtk.ResponseType.OK); okb.get_style_context().add_class("suggested-action")
+            aa = d.get_action_area(); aa.set_margin_bottom(14); aa.set_margin_end(14); aa.set_spacing(8)
+            d.show_all(); e.grab_focus()
+            r = d.run(); sel = lb.get_selected_row(); d.destroy()
+            return sel.val if r == Gtk.ResponseType.OK and sel else None
+
+        def polkit(self, cmd, done_text, refresh=True):
+            """System changes via polkit (a password dialog may appear); never hides failures."""
+            def done(res):
+                ok, msg = res if isinstance(res, tuple) else (False, str(res))
+                if ok:
+                    notify(done_text)
+                    if refresh:
+                        self.refresh()
+                elif "authoriz" in msg.lower() or "not authorized" in msg.lower() or "dismissed" in msg.lower():
+                    self.say("Нужны права администратора", "Действие отменено или пароль не подтверждён.")
+                else:
+                    self.say("Не получилось", msg[:400] or "Команда завершилась с ошибкой.")
+            bg(lambda: run_ok(cmd, 120), done)
+
+        # search
+        def on_search(self, e):
+            q = e.get_text().strip().casefold()
+            if not q:
+                self.show(self.page_id or "home"); return
+            hits = [(p, t) for p, t, kw in SEARCH if q in t.casefold() or q in kw]
+            hits += [(p[0], p[1]) for p in PAGES if q in p[1].casefold() and (p[0], p[1]) not in hits and p[0] != "home"]
+            for b in self.nav.values():
+                b.get_style_context().remove_class("on")
+            self.new_page(f"Поиск: «{e.get_text().strip()}»")
+            if not hits:
+                self.put(L("Ничего не найдено. Попробуйте другое слово: «звук», «Wi‑Fi», «пароль».", ("muted",), 0.0, True))
+            else:
+                titles = dict((p[0], (p[1], p[2])) for p in PAGES)
+                self.put(group(*[row(titles[p][1], t, titles[p][0], cb=lambda pp=p: (self.search.set_text(""), self.show(pp)))
+                                 for p, t in hits[:20]]))
+            self.scroll.show_all()
+            self.hits = hits
+
+        def on_search_go(self, e):
+            if getattr(self, "hits", None):
+                p = self.hits[0][0]; self.search.set_text(""); self.show(p)
+
+        # ── Главная ──
+        def page_home(self):
+            self.new_page("Главная")
+            hero = css(Gtk.Box(spacing=18), "hero")
+            hero.pack_start(avatar_widget(72, letter=self.me_name[:1]), False, False, 0)
+            hb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
+            hb.pack_start(L(self.me_name, ("big",)), False, False, 0)
+            osr = os_release()
+            hb.pack_start(L(f"{socket.gethostname()}  ·  {osr.get('PRETTY_NAME', 'LUNA Linux')}"), False, False, 0)
+            hero.pack_start(hb, True, True, 0)
+            hero.pack_end(B("Переименовать", G["pencil"], ("pill",), self.rename_host), False, False, 0)
+            self.put(hero)
+            flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12,
+                               row_spacing=12, max_children_per_line=3, min_children_per_line=1)
+
+            def card(glyph, title, sub, page):
+                c = css(Gtk.Button(), "card")
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                top = Gtk.Box(spacing=10); top.pack_start(L(glyph, ("g",)), False, False, 0); top.pack_start(L(title, ("t",)), False, False, 0)
+                box.pack_start(top, False, False, 0)
+                s = L(sub, ("muted",), 0.0, True); box.pack_start(s, False, False, 0)
+                c.add(box); c.connect("clicked", lambda *_: self.show(page)); c.sub = s
+                flow.add(c)
+                return c
+            w = wifi_state(); wl = wired()
+            card(G["wifi"] if w else G["eth"], "Сеть", ("Кабель подключён" if wl else
+                 (f"Wi‑Fi: {w['ssid']}" if w and w["ssid"] else "Нет подключения")), "network")
+            cur = read(f"{STATE}/theme", "ocean"); mode = read(f"{STATE}/mode", "auto")
+            tname = dict(themes()).get(cur, cur)
+            card(G["brush"], "Персонализация", f"Тема «{tname}» · " + {"auto": "день и ночь по времени", "day": "всегда день",
+                                                                       "night": "всегда ночь"}.get(mode, mode), "personal")
+            up = card(G["update"], "Обновления", "Проверяю…", "updates")
+            bg(lambda: sh("checkupdates 2>/dev/null", 60) if shutil.which("checkupdates") else None,
+               lambda r: up.sub.set_text("Нет проверки (pacman-contrib)" if r is None else
+                                         ("Система обновлена" if not r else f"Доступно: {plural(len(r.splitlines()), 'пакет', 'пакета', 'пакетов')}")))
+            v = os.statvfs("/")
+            card(G["disk"], "Память", f"Свободно {size_text(v.f_bavail * v.f_frsize)} из {size_text(v.f_blocks * v.f_frsize)}", "system")
+            vol, muted = volume()
+            card(G["vol"], "Звук", "Без звука" if muted else (f"Громкость {vol}%" if vol is not None else "Нет устройства"), "system")
+            bt = bt_state()
+            card(G["bt"], "Bluetooth", "Нет адаптера" if bt is None else ("Включён" if bt["on"] else "Выключен"), "bluetooth")
+            self.put(flow)
+            self.put(group(*[row(g, t, s, cb=lambda p=pid: self.show(p)) for pid, t, g, s in PAGES[1:]]), "Все параметры")
+
+        # ── Система ──
+        def page_system(self):
+            self.new_page("Система")
+            # display
+            mons = []
+            try:
+                mons = json.loads(sh("hyprctl monitors -j") or "[]")
+            except ValueError:
+                pass
+            scale = read(f"{STATE}/scale", "1") or "1"
+            rows = []
+            for m in mons[:2]:
+                rows.append(row(G["desk"], m.get("description") or m.get("name", "Экран"),
+                                f"{m.get('width')}×{m.get('height')} · {round(m.get('refreshRate', 60))} Гц · масштаб {m.get('scale')}"))
+            rows.append(row(G["eye"], "Масштаб", "Размер текста и окон. 150% — как на планшете 1920×1200",
+                            choice([("1", "100%"), ("1.25", "125%"), ("1.5", "150%"), ("1.75", "175%"), ("2", "200%")],
+                                   scale, self.set_scale)))
+            b = brightness()
+            if b is not None:
+                rows.append(row(G["sun"], "Яркость", None, slider(1, 100, b, lambda v: spawn(f"brightnessctl -q set {v}%"))))
+            temp = int(conf_get("NIGHT_TEMP", "4800") or 0)
+            self._night_was = temp
+            rows.append(row(G["moon"], "Ночной свет", "Тёплые цвета ночью — меньше нагрузка на глаза",
+                            switch(temp > 0, lambda on: self.set_night(4800 if on else 0))))
+            if temp > 0:
+                rows.append(row(None, "Теплота", f"{temp} K", slider(3000, 6000, 9000 - temp, lambda v: self.set_night(9000 - v))))
+            self.put(group(*rows), "Экран")
+            # sound
+            rows = []
+            vol, muted = volume()
+            if vol is not None:
+                rows.append(row(G["vol"], "Громкость", None, slider(0, 100, vol, lambda v: spawn(f"wpctl set-volume @DEFAULT_AUDIO_SINK@ {v}%"))))
+                rows.append(row(G["mute"], "Без звука", None, switch(muted, lambda on: spawn(f"wpctl set-mute @DEFAULT_AUDIO_SINK@ {int(on)}"))))
+            sinks = wpctl_devices("Sinks")
+            if sinks:
+                cur = next((i for i, n, d in sinks if d), sinks[0][0])
+                rows.append(row(G["vol"], "Устройство вывода", None,
+                                choice([(i, n[:34]) for i, n, d in sinks], cur, lambda i: spawn(f"wpctl set-default {i}"))))
+            srcs = wpctl_devices("Sources")
+            if srcs:
+                cur = next((i for i, n, d in srcs if d), srcs[0][0])
+                rows.append(row(G["mic"], "Микрофон", None,
+                                choice([(i, n[:34]) for i, n, d in srcs], cur, lambda i: spawn(f"wpctl set-default {i}"))))
+                mv, mm = volume("@DEFAULT_AUDIO_SOURCE@")
+                if mv is not None:
+                    rows.append(row(None, "Чувствительность микрофона", None,
+                                    slider(0, 100, mv, lambda v: spawn(f"wpctl set-volume @DEFAULT_AUDIO_SOURCE@ {v}%"))))
+            if not rows:
+                rows.append(row(G["mute"], "Звуковые устройства не найдены", "Проверьте, что PipeWire запущен"))
+            rows.append(row(G["bell"], "Системные звуки", "Звук запуска и уведомлений",
+                            switch(conf_get("SOUNDS", "1") == "1", lambda on: spawn(f"luna sound {'on' if on else 'off'}"))))
+            self.put(group(*rows), "Звук")
+            # notifications
+            dnd = "do-not-disturb" in sh("makoctl mode")
+            self.put(group(
+                row(G["bell"], "Не беспокоить", "Уведомления приходят тихо и не всплывают",
+                    switch(dnd, lambda on: spawn("makoctl mode " + ("-a" if on else "-r") + " do-not-disturb"))),
+                row(G["island"], "Остров", "Уведомления, громкость и копирование в пилюле над панелью задач",
+                    switch(conf_get("ISLAND", "1") != "0", self.set_island)),
+            ), "Уведомления")
+            # power
+            rows = []
+            batt = battery()
+            if batt:
+                st = {"Charging": "заряжается", "Discharging": "работает от батареи", "Full": "заряжена",
+                      "Not charging": "не заряжается"}.get(batt[1], batt[1].lower())
+                rows.append(row(G["battery"], f"Батарея {batt[0]}%", st.capitalize()))
+            if shutil.which("powerprofilesctl"):
+                cur = sh("powerprofilesctl get") or "balanced"
+                profs = [("power-saver", "Экономия"), ("balanced", "Баланс"), ("performance", "Мощность")]
+                avail = sh("powerprofilesctl list")
+                profs = [p for p in profs if p[0] in avail] or profs
+                rows.append(row(G["leaf"], "Режим питания", None,
+                                seg(profs, cur, lambda v: spawn(["powerprofilesctl", "set", v]))))
+            perf = read(f"{STATE}/perf") == "on"
+            rows.append(row(G["rocket"], "Быстрый режим", "Без размытия и теней, короче анимации — для слабых ПК",
+                            switch(perf, lambda on: spawn(f"luna perf {'on' if on else 'off'}"))))
+            pw = Gtk.Box(spacing=6)
+            for t, g, c in (("Выключить", G["power"], "systemctl poweroff"), ("Перезагрузить", G["reboot"], "systemctl reboot"),
+                            ("Выйти", G["logout"], "hyprctl dispatch 'hl.dsp.exit()'")):
+                pw.pack_start(B(t, g, ("pill",), lambda cc=c: spawn(cc)), False, False, 0)
+            rows.append(row(G["power"], "Завершение работы", None, pw))
+            self.put(group(*rows), "Питание")
+            # multitasking
+            self.put(group(
+                row(G["edge"], "Переключение столов у края экрана", "Задержите курсор у левого или правого края",
+                    switch(conf_get("EDGE_SWITCH", "1") == "1", lambda on: conf_set("EDGE_SWITCH", int(on)))),
+            ), "Многозадачность")
+            # storage
+            rows, seen = [], set()
+            for p, title in (("/", "Системный диск"), (HOME, "Домашняя папка")):
+                try:
+                    st, v = os.stat(p), os.statvfs(p)
+                except OSError:
+                    continue
+                if st.st_dev in seen or not v.f_blocks:
+                    continue
+                seen.add(st.st_dev)
+                total, free = v.f_blocks * v.f_frsize, v.f_bavail * v.f_frsize
+                bar = Gtk.ProgressBar(); bar.set_fraction(min(1, (total - v.f_bfree * v.f_frsize) / total)); bar.set_size_request(220, -1)
+                rows.append(row(G["disk"], title, f"Свободно {size_text(free)} из {size_text(total)}", bar))
+            trash = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share") + "/Trash/files"
+            n = len(os.listdir(trash)) if os.path.isdir(trash) else 0
+            rows.append(row(G["trash"], "Корзина", "Пусто" if not n else plural(n, "объект", "объекта", "объектов"),
+                            cb=lambda: spawn(["luna-files", "trash:///"])))
+            rows.append(row(G["folder"], "Открыть в Файлах", None, cb=lambda: spawn(["luna-files"])))
+            self.put(group(*rows), "Память")
+
+        def set_scale(self, v):
+            write(f"{STATE}/scale", v + "\n")
+            spawn("hyprctl reload")
+            notify(f"Масштаб: {int(float(v) * 100)}%")
+            GLib.timeout_add(1500, lambda: (self.refresh(), False)[1])
+
+        def set_night(self, k):
+            conf_set("NIGHT_TEMP", int(k))
+            if read(f"{STATE}/applied") == "night":
+                spawn(f"hyprctl hyprsunset temperature {int(k)}" if k else "hyprctl hyprsunset identity")
+            if (k == 0) != (getattr(self, "_night_was", None) == 0):
+                GLib.timeout_add(200, lambda: (self.refresh(), False)[1])
+            self._night_was = k
+
+        def set_island(self, on):
+            conf_set("ISLAND", int(on))
+            pid = read(f"{RUN}/luna-shell.pid")
+            if pid.isdigit():
+                try:
+                    os.kill(int(pid), 15)
+                except OSError:
+                    pass
+            GLib.timeout_add(700, lambda: (spawn("luna-shell daemon"), False)[1])
+
+        # ── Сеть ──
+        def page_network(self):
+            self.new_page("Сеть и интернет")
+            wl = wired()
+            if wl:
+                self.put(group(row(G["eth"], "Ethernet", f"Подключено · {', '.join(wl)}")), "Кабель")
+            w = wifi_state()
+            if not w:
+                self.put(group(row(G["wifi"], "Wi‑Fi-адаптер не найден",
+                                   "В этом устройстве нет беспроводной сети (или нужен драйвер)")), "Wi‑Fi")
+                return
+            head = row(G["wifi"], "Wi‑Fi", ("Подключено к «" + w["ssid"] + "»") if w["ssid"] else ("Включён" if w["on"] else "Выключен"),
+                       switch(w["on"], lambda on: (spawn(f"rfkill {'unblock' if on else 'block'} wifi"),
+                                                   GLib.timeout_add(1500, lambda: (self.refresh(), False)[1]))))
+            rows = [head]
+            if w["ssid"]:
+                act = Gtk.Box(spacing=6)
+                act.pack_start(B("Отключить", None, ("pill",), lambda: self.wifi_cmd(["station", w["dev"], "disconnect"], "Wi‑Fi отключён")), False, False, 0)
+                act.pack_start(B("Забыть", None, ("pill", "danger"), lambda: self.wifi_cmd(["known-networks", w["ssid"], "forget"], f"Сеть «{w['ssid']}» забыта")), False, False, 0)
+                rows.append(row(G["check"], w["ssid"], "Подключено", act))
+            self.put(group(*rows), "Wi‑Fi")
+            if not w["on"]:
+                return
+            self.nets_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.nets_box.pack_start(group(row(G["search"], "Ищу сети…", "Это занимает несколько секунд")), False, False, 0)
+            hdr = Gtk.Box(); hdr.pack_start(L("Доступные сети", ("h2",)), True, True, 0)
+            hdr.pack_end(B("Обновить", G["update"], ("pill",), self.refresh), False, False, 0)
+            self.put(hdr); self.put(self.nets_box)
+            dev = w["dev"]
+
+            def show(nets):
+                if isinstance(nets, Exception) or not hasattr(self, "nets_box"):
+                    return
+                clear(self.nets_box)
+                known = known_networks()
+                rows = []
+                for n in nets[:15]:
+                    if n["on"]:
+                        continue
+                    sub = ("Сохранена · " if n["ssid"] in known else "") + ("Открытая" if n["sec"] == "open" else "Защищена")
+                    sig = "▂▄▆█"[:max(1, n["bars"])]
+                    rows.append(row(G["lock"] if n["sec"] != "open" else G["wifi"], n["ssid"], sub + "  " + sig,
+                                    cb=lambda nn=n, k=n["ssid"] in known: self.wifi_connect(dev, nn, k)))
+                self.nets_box.pack_start(group(*rows) if rows else group(row(G["wifi"], "Сети не найдены")), False, False, 0)
+                self.nets_box.show_all()
+            bg(lambda: wifi_scan(dev), show)
+
+        def wifi_cmd(self, args, ok_text):
+            def done(res):
+                ok, msg = res
+                notify(ok_text) if ok else self.say("Не получилось", msg or "iwctl завершился с ошибкой")
+                self.refresh()
+            bg(lambda: run_ok(["iwctl"] + args, 20), done)
+
+        def wifi_connect(self, dev, n, known):
+            pw = None
+            if n["sec"] != "open" and not known:
+                pw = self.ask_text(f"Подключение к «{n['ssid']}»", "Введите пароль сети", password=True, ok="Подключить")
+                if pw is None:
+                    return
+            notify(f"Подключаюсь к «{n['ssid']}»…")
+            cmd = ["iwctl"] + (["--passphrase", pw] if pw else []) + ["station", dev, "connect", n["ssid"]]
+
+            def done(res):
+                ok, msg = res
+                if ok:
+                    notify(f"Wi‑Fi: {n['ssid']}")
+                else:
+                    self.say("Не удалось подключиться", "Проверьте пароль и попробуйте снова." + (f"\n\n{msg}" if msg else ""))
+                self.refresh()
+            bg(lambda: run_ok(cmd, 30), done)
+
+        # ── Bluetooth ──
+        def page_bluetooth(self):
+            self.new_page("Bluetooth и устройства")
+            bt = bt_state()
+            if bt is None:
+                self.put(group(row(G["bt"], "Bluetooth-адаптер не найден",
+                                   "В этом устройстве нет Bluetooth, или служба bluetooth не запущена")))
+                return
+            self.put(group(row(G["bt"], "Bluetooth", f"Виден как «{bt['name']}»" if bt["on"] else "Выключен",
+                               switch(bt["on"], lambda on: self.bt_cmd(["power", "on" if on else "off"], None)))))
+            if not bt["on"]:
+                return
+            devs = bt_devices()
+            mine = [d for d in devs if d["paired"]]
+            if mine:
+                rows = []
+                for d in mine:
+                    act = Gtk.Box(spacing=6)
+                    if d["connected"]:
+                        act.pack_start(B("Отключить", None, ("pill",), lambda dd=d: self.bt_cmd(["disconnect", dd["mac"]], f"Отключено: {dd['name']}")), False, False, 0)
+                    else:
+                        act.pack_start(B("Подключить", None, ("pill",), lambda dd=d: self.bt_cmd(["connect", dd["mac"]], f"Подключено: {dd['name']}")), False, False, 0)
+                    act.pack_start(B(None, G["trash"], ("pill", "danger"), lambda dd=d: self.bt_cmd(["remove", dd["mac"]], f"Удалено: {dd['name']}"), "Удалить устройство"), False, False, 0)
+                    rows.append(row(G["bt"], d["name"], "Подключено" if d["connected"] else "Сопряжено", act))
+                self.put(group(*rows), "Мои устройства")
+            hdr = Gtk.Box(); hdr.pack_start(L("Добавить устройство", ("h2",)), True, True, 0)
+            self.put(hdr)
+            self.bt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            others = [d for d in devs if not d["paired"]]
+            self.bt_box.pack_start(group(
+                row(G["search"], "Поиск устройств", "Переведите наушники или мышь в режим сопряжения", cb=self.bt_scan),
+                *[row(G["plus"], d["name"], "Нажмите, чтобы подключить", cb=lambda dd=d: self.bt_pair(dd)) for d in others[:12]]),
+                False, False, 0)
+            self.put(self.bt_box)
+
+        def bt_cmd(self, args, ok_text):
+            def done(res):
+                ok, msg = res
+                if ok and ok_text:
+                    notify(ok_text)
+                elif not ok:
+                    self.say("Bluetooth", msg or "Команда не выполнена")
+                self.refresh()
+            bg(lambda: run_ok(["bluetoothctl"] + args, 20), done)
+
+        def bt_scan(self):
+            notify("Ищу Bluetooth-устройства…")
+            bg(lambda: run_ok(["bluetoothctl", "--timeout", "8", "scan", "on"], 15), lambda r: self.refresh())
+
+        def bt_pair(self, d):
+            notify(f"Подключаю {d['name']}…")
+
+            def work():
+                for args in (["pair", d["mac"]], ["trust", d["mac"]], ["connect", d["mac"]]):
+                    ok, msg = run_ok(["bluetoothctl", "--agent", "NoInputNoOutput"] + args, 30)
+                    if not ok and args[0] != "trust":
+                        return False, msg
+                return True, ""
+
+            def done(res):
+                ok, msg = res
+                notify(f"Подключено: {d['name']}") if ok else self.say("Не удалось подключить", msg or "Устройство не ответило")
+                self.refresh()
+            bg(work, done)
+
+        # ── Персонализация ──
+        def page_personal(self):
+            self.new_page("Персонализация")
+            cur = read(f"{STATE}/theme", "ocean"); mode = read(f"{STATE}/mode", "auto")
+            self.put(group(
+                row(G["moon"], "Режим", "Авто — светлая днём и тёмная ночью",
+                    seg([("auto", "Авто"), ("day", "День"), ("night", "Ночь")], mode, lambda v: spawn(f"luna theme {v}"))),
+                row(G["sun"], "Начало дня", None,
+                    choice([(f"{h:02d}:00", f"{h:02d}:00") for h in range(4, 12)], conf_get("DAY_START", "07:00"),
+                           lambda v: (conf_set("DAY_START", v), spawn("luna theme apply")))),
+                row(G["moon"], "Начало ночи", None,
+                    choice([(f"{h:02d}:00", f"{h:02d}:00") for h in range(16, 24)], conf_get("NIGHT_START", "20:00"),
+                           lambda v: (conf_set("NIGHT_START", v), spawn("luna theme apply")))),
+            ), "День и ночь")
+            flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=10, row_spacing=10,
+                               max_children_per_line=4, min_children_per_line=2)
+            for tid, name in themes():
+                b = css(Gtk.Button(), "theme", *(("on",) if tid == cur else ()))
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(f"{THEMEDIR}/{tid}.png", 176, 99, True)
+                    box.pack_start(Gtk.Image.new_from_pixbuf(pb), False, False, 0)
+                except GLib.Error:
+                    pass
+                box.pack_start(L(("✓ " if tid == cur else "") + name, (), 0.5), False, False, 0)
+                b.add(box)
+                b.connect("clicked", lambda _b, t=tid, n=name: (spawn(["luna", "theme", "set", t]),
+                                                               GLib.timeout_add(900, lambda: (self.refresh(), False)[1])))
+                flow.add(b)
+            self.put(flow, "Тема — цвета и обои (левая половина — день, правая — ночь)")
+
+        # ── Приложения ──
+        def page_apps(self):
+            self.new_page("Приложения")
+            kinds = [(G["globe"], "Браузер", ["x-scheme-handler/http", "x-scheme-handler/https", "text/html"]),
+                     (G["folder"], "Файлы", ["inode/directory"]),
+                     (G["copy"], "Почта", ["x-scheme-handler/mailto"]),
+                     (G["eye"], "Изображения", ["image/png", "image/jpeg", "image/webp", "image/gif"]),
+                     (G["desk"], "Видео", ["video/mp4", "video/x-matroska", "video/webm"]),
+                     (G["vol"], "Музыка", ["audio/mpeg", "audio/flac", "audio/ogg"]),
+                     (G["pencil"], "Текст", ["text/plain"]),
+                     (G["tag"], "PDF", ["application/pdf"])]
+            rows = []
+            for g, title, types in kinds:
+                apps = Gio.AppInfo.get_all_for_type(types[0])
+                if not apps:
+                    rows.append(row(g, title, "Нет подходящих приложений")); continue
+                d = Gio.AppInfo.get_default_for_type(types[0], False)
+                cur = d.get_id() if d else None
+                opts = []
+                for a in apps:
+                    if a.get_id() and a.get_id() not in dict(opts):
+                        opts.append((a.get_id(), a.get_display_name()))
+
+                def setdef(app_id, types=types, title=title):
+                    app = Gio.DesktopAppInfo.new(app_id)
+                    if not app:
+                        return
+                    for t in types:
+                        try:
+                            app.set_as_default_for_type(t)
+                        except GLib.Error:
+                            pass
+                    notify(f"{title}: {app.get_display_name()}")
+                rows.append(row(g, title, None, choice(opts, cur, setdef)))
+            self.put(group(*rows), "Открывать по умолчанию")
+            apps = sorted((a for a in Gio.AppInfo.get_all() if a.should_show()), key=lambda a: a.get_display_name().casefold())
+            theme = Gtk.IconTheme.get_default()
+            rows = []
+            for a in apps:
+                box = Gtk.Box(spacing=14)
+                img = Gtk.Image()
+                ic = a.get_icon()
+                if ic:
+                    info = theme.lookup_by_gicon(ic, 28, Gtk.IconLookupFlags.FORCE_SIZE)
+                    if info:
+                        try:
+                            img.set_from_pixbuf(info.load_icon())
+                        except GLib.Error:
+                            pass
+                box.pack_start(img, False, False, 0)
+                tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+                tb.pack_start(L(a.get_display_name(), ("t",)), False, False, 0)
+                desc = a.get_description() or ""
+                if desc:
+                    dl = L(desc, ("muted",)); dl.set_ellipsize(Pango.EllipsizeMode.END); tb.pack_start(dl, False, False, 0)
+                box.pack_start(tb, True, True, 0)
+                box.pack_end(B("Открыть", None, ("pill",), lambda aa=a: aa.launch([], None)), False, False, 0)
+                r = css(Gtk.Box(), "row"); r.pack_start(box, True, True, 0)
+                rows.append(r)
+            self.put(group(*rows), f"Установленные · {len(apps)}")
+
+        # ── Учётные записи ──
+        def page_accounts(self):
+            self.new_page("Учётные записи")
+            me = pwd.getpwuid(os.getuid())
+            hero = css(Gtk.Box(spacing=18), "hero")
+            hero.pack_start(avatar_widget(84, letter=self.me_name[:1]), False, False, 0)
+            hb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
+            hb.pack_start(L(self.me_name, ("big",)), False, False, 0)
+            hb.pack_start(L(f"{me.pw_name} · {'Администратор' if is_admin(me.pw_name) else 'Пользователь'}"), False, False, 0)
+            hero.pack_start(hb, True, True, 0)
+            self.put(hero)
+            cur = (read(f"{STATE}/profile.json") and json.loads(read(f"{STATE}/profile.json")).get("color")) or AVATAR_COLORS[0]
+            sw = Gtk.Box(spacing=8)
+            for c in AVATAR_COLORS:
+                b = css(Gtk.Button(), "swatch", *(("on",) if c.upper() == str(cur).upper() else ()))
+                prov = Gtk.CssProvider(); prov.load_from_data(f"button {{ background-color: #{c}; }}".encode())
+                b.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+                b.connect("clicked", lambda _b, cc=c: self.set_avatar_color(cc))
+                sw.pack_start(b, False, False, 0)
+            self.put(group(
+                row(G["brush"], "Цвет аватара", None, sw),
+                row(G["key"], "Сменить пароль", "Откроется терминал: введите текущий и новый пароль",
+                    cb=lambda: terminal("echo 'Смена пароля для $USER'; passwd; echo; echo 'Можно закрыть окно.'")),
+                row(G["lock"], "Заблокировать сейчас", "Win+L", cb=lambda: spawn("hyprlock")),
+            ), "Ваш профиль")
+            rows = []
+            for p in users():
+                if p.pw_uid == os.getuid():
+                    continue
+                name = p.pw_gecos.split(",")[0] or p.pw_name
+                rows.append(row(G["user"], name, f"{p.pw_name} · {'Администратор' if is_admin(p.pw_name) else 'Пользователь'}"))
+            rows.append(row(G["plus"], "Добавить пользователя", "Мастер в три шага: регион, сеть, профиль",
+                            cb=lambda: spawn(["luna-setup"])))
+            self.put(group(*rows), "Другие пользователи")
+
+        def set_avatar_color(self, c):
+            prof = {}
+            try:
+                prof = json.loads(read(f"{STATE}/profile.json") or "{}")
+            except ValueError:
+                pass
+            prof["color"] = c
+            write(f"{STATE}/profile.json", json.dumps(prof, ensure_ascii=False))
+            ok, _ = run_ok(["luna-shell", "avatar", HOME + "/.face", self.me_name, c], 10)
+            notify("Аватар обновлён" if ok else "Не удалось обновить аватар")
+            self.refresh()
+
+        # ── Время и язык ──
+        def page_time(self):
+            self.new_page("Время и язык")
+            info = sh("timedatectl show", 4)
+            tz = (re.search(r"^Timezone=(.+)$", info, re.M) or [None, read("/etc/timezone", "UTC")])[1]
+            ntp = "NTP=yes" in info
+            now = datetime.datetime.now()
+            self.put(group(
+                row(G["clock"], now.strftime("%H:%M"), now.strftime("%d.%m.%Y")),
+                row(G["globe"], "Часовой пояс", tz, cb=self.pick_tz),
+                row(G["update"], "Синхронизировать время через интернет", None,
+                    switch(ntp, lambda on: self.polkit(["timedatectl", "set-ntp", "true" if on else "false"],
+                                                       "Синхронизация " + ("включена" if on else "выключена"), False))),
+            ), "Дата и время")
+            loc = sh("localectl status", 4)
+            lang = (re.search(r"LANG=(\S+)", loc) or [None, os.environ.get("LANG", "en_US.UTF-8")])[1]
+            langs = [("ru_RU.UTF-8", "Русский"), ("en_US.UTF-8", "English"), ("uk_UA.UTF-8", "Українська")]
+            self.put(group(
+                row(G["globe"], "Язык системы", "Применится после повторного входа",
+                    choice(langs, lang, lambda v: self.polkit(["localectl", "set-locale", f"LANG={v}"],
+                                                              "Язык изменится после повторного входа", False))),
+            ), "Язык")
+            kb = (read(f"{STATE}/kb") or "us,ru").split(",")
+            rows = [row(G["keyboard"], "English (US)", "Основная — всегда включена")]
+            for code, name in (("ru", "Русская"), ("ua", "Українська"), ("by", "Беларуская"), ("kz", "Қазақша")):
+                rows.append(row(G["keyboard"], name, None, switch(code in kb, lambda on, c=code: self.set_layout(c, on))))
+            rows.append(row(None, "Переключение раскладки", "Alt+Shift или клик по ENG/РУС на панели задач"))
+            self.put(group(*rows), "Клавиатура")
+
+        def pick_tz(self):
+            zones = sh("timedatectl list-timezones", 6).splitlines() or ["UTC"]
+            cur = (re.search(r"^Timezone=(.+)$", sh("timedatectl show", 4), re.M) or [None, "UTC"])[1]
+            z = self.pick_from_list("Часовой пояс", [(z, z.replace("_", " ")) for z in zones], cur)
+            if z and z != cur:
+                self.polkit(["timedatectl", "set-timezone", z], f"Часовой пояс: {z}")
+
+        def set_layout(self, code, on):
+            kb = [k for k in (read(f"{STATE}/kb") or "us,ru").split(",") if k]
+            kb = [k for k in kb if k != code] + ([code] if on else [])
+            if "us" not in kb:
+                kb.insert(0, "us")
+            write(f"{STATE}/kb", ",".join(kb) + "\n")
+            spawn("hyprctl reload")
+            notify("Раскладки: " + ", ".join(k.upper() for k in kb))
+
+        # ── Обновления ──
+        def page_updates(self):
+            self.new_page("Обновления")
+            last = ""
+            for line in reversed(read("/var/log/pacman.log").splitlines()[-4000:]):
+                if "starting full system upgrade" in line:
+                    last = line[1:17].replace("T", " "); break
+            status = row(G["update"], "Проверяю обновления…", f"Последнее обновление: {last}" if last else "")
+            btn = B("Обновить всё", None, ("accent",), lambda: terminal(
+                "echo 'Обновление LUNA (pacman). Потребуется пароль.'; sudo pacman -Syu; echo; echo 'Готово — окно можно закрыть.'"))
+            btn.set_sensitive(False)
+            self.put(group(status, row(G["rocket"], "Установить обновления", "Откроется терминал, потребуется пароль", btn)))
+            lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.put(lst)
+            if not shutil.which("checkupdates"):
+                status.sub.set_text("Для проверки нужен пакет pacman-contrib"); btn.set_sensitive(True); return
+
+            def done(out):
+                if isinstance(out, Exception):
+                    return
+                pk = [l for l in out.splitlines() if l.strip()]
+                status.title.set_text(
+                    "Система обновлена" if not pk else f"Доступно: {plural(len(pk), 'обновление', 'обновления', 'обновлений')}")
+                btn.set_sensitive(bool(pk))
+                if pk:
+                    rows = []
+                    for l in pk[:60]:
+                        m = re.match(r"(\S+) (\S+) -> (\S+)", l)
+                        rows.append(row(None, m.group(1), f"{m.group(2)} → {m.group(3)}") if m else row(None, l))
+                    if len(pk) > 60:
+                        rows.append(row(None, f"…и ещё {len(pk) - 60}"))
+                    lst.pack_start(L("Пакеты", ("h2",)), False, False, 0)
+                    lst.pack_start(group(*rows), False, False, 0); lst.show_all()
+            bg(lambda: sh("checkupdates 2>/dev/null", 90), done)
+
+        # ── О системе ──
+        def page_about(self):
+            self.new_page("О системе")
+            osr = os_release()
+            host = socket.gethostname()
+            hero = css(Gtk.Box(spacing=18), "hero")
+            hb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
+            hb.pack_start(L(host, ("big",)), False, False, 0)
+            hb.pack_start(L(osr.get("PRETTY_NAME", "LUNA Linux")), False, False, 0)
+            hero.pack_start(hb, True, True, 0)
+            hero.pack_end(B("Переименовать", G["pencil"], ("pill",), self.rename_host), False, False, 0)
+            self.put(hero)
+            v = os.statvfs("/")
+            hv = ""
+            try:
+                hv = json.loads(sh("hyprctl version -j") or "{}").get("tag", "")
+            except ValueError:
+                pass
+            specs = [("Имя устройства", host), ("Процессор", cpu_model()), ("Оперативная память", size_text(mem_total())),
+                     ("Видеокарта", gpu_model()), ("Системный диск", f"{size_text(v.f_blocks * v.f_frsize)} · свободно {size_text(v.f_bavail * v.f_frsize)}"),
+                     ("Архитектура", os.uname().machine)]
+            self.specs = specs
+            self.put(group(*[row(None, k, val) for k, val in specs]), "Характеристики устройства")
+            sysrows = [("Система", osr.get("PRETTY_NAME", "LUNA Linux")), ("Сборка", osr.get("BUILD_ID") or osr.get("VERSION_ID") or "rolling"),
+                       ("Ядро", os.uname().release), ("Рабочий стол", f"Hyprland {hv}".strip()), ("Работает", uptime_text())]
+            self.put(group(*[row(None, k, val) for k, val in sysrows]), "Характеристики системы")
+            self.put(B("Скопировать характеристики", G["copy"], ("pill",), lambda: (
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text("\n".join(f"{k}: {v}" for k, v in specs + sysrows), -1),
+                notify("Скопировано"))))
+
+        def rename_host(self):
+            name = self.ask_text("Имя устройства", "Латиница, цифры и дефис. Так устройство видно в сети и в Bluetooth.",
+                                 socket.gethostname(), ok="Переименовать")
+            if name is None:
+                return
+            name = name.strip()
+            if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", name):
+                self.say("Недопустимое имя", "Используйте латинские буквы, цифры и дефис (не в начале и не в конце)."); return
+            self.polkit(["hostnamectl", "set-hostname", name], f"Имя устройства: {name}")
+
+    def notify(text):
+        spawn(["notify-send", "-a", "Настройки", "-i", "preferences-system", "-t", "2200", text])
+
+    start = sys.argv[1] if len(sys.argv) > 1 else "home"
+    win = Win(start)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

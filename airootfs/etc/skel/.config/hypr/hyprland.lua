@@ -26,7 +26,10 @@ local files    = "luna-files"
 local browser  = "firefox"
 
 -- the taskbar (Waybar) reserves its own 48 px at the bottom
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 1 })
+-- display scale from Settings (~/.config/luna/scale: 1, 1.25, 1.5, 1.75, 2)
+local scale = tonumber((readline(home .. "/.config/luna/scale") or ""):match("^%d+%.?%d*$") or "1") or 1
+if scale < 1 or scale > 3 then scale = 1 end
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = scale })
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")

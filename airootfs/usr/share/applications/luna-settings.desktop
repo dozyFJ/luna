@@ -1,0 +1,26 @@
+[Desktop Entry]
+Type=Application
+Name=Настройки
+Name[en]=Settings
+GenericName=Параметры LUNA
+Comment=Экран, звук, Wi‑Fi, Bluetooth, тема, учётные записи, обновления
+Icon=preferences-system
+Exec=luna-settings %U
+Terminal=false
+StartupNotify=true
+StartupWMClass=luna-settings
+Categories=Settings;System;GTK;
+Keywords=настройки;параметры;панель управления;settings;control;wifi;bluetooth;звук;тема;
+Actions=network;personal;updates;
+
+[Desktop Action network]
+Name=Сеть и интернет
+Exec=luna-settings network
+
+[Desktop Action personal]
+Name=Персонализация
+Exec=luna-settings personal
+
+[Desktop Action updates]
+Name=Обновления
+Exec=luna-settings updates

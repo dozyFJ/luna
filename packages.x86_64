@@ -9,6 +9,8 @@ b43-fwcutter
 base
 bcachefs-tools
 bind
+bluez
+bluez-utils
 bolt
 brightnessctl
 btrfs-progs
@@ -106,6 +108,7 @@ openconnect
 openpgp-card-tools
 openssh
 openvpn
+pacman-contrib
 papirus-icon-theme
 partclone
 parted
