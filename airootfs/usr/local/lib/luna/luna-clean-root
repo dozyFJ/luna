@@ -1,0 +1,28 @@
+#!/bin/bash
+# luna-clean-root — system part of LUNA Cleanup. Run via pkexec (polkit asks for the password).
+# Accepts only these fixed action names; no paths or other arguments.
+#   pkgcache   keep one version of each package in the pacman cache, drop uninstalled ones
+#   journal    shrink the systemd journal to 50 MB
+#   coredumps  delete saved crash dumps
+#   orphans    remove packages nothing depends on (pacman -Qdtq)
+set -u
+[ "$(id -u)" = 0 ] || { echo "run via pkexec" >&2; exit 1; }
+rc=0
+for a in "$@"; do
+    case "$a" in
+        pkgcache)
+            if command -v paccache >/dev/null; then
+                paccache -rq -k1 || rc=1
+                paccache -rq -uk0 || rc=1
+            else
+                echo "paccache not installed (pacman-contrib)" >&2; rc=1
+            fi ;;
+        journal)   journalctl --vacuum-size=50M -q || rc=1 ;;
+        coredumps) find /var/lib/systemd/coredump -mindepth 1 -maxdepth 1 -type f -delete 2>/dev/null || true ;;
+        orphans)
+            mapfile -t o < <(pacman -Qdtq 2>/dev/null)
+            if [ "${#o[@]}" -gt 0 ]; then pacman -Rns --noconfirm -- "${o[@]}" || rc=1; fi ;;
+        *) echo "unknown action: $a" >&2; exit 2 ;;
+    esac
+done
+exit $rc

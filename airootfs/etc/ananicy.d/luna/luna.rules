@@ -6,7 +6,6 @@
 
 {"name": "firefox", "type": "LUNA_Interactive"}
 {"name": "kitty", "type": "LUNA_Interactive"}
-{"name": "thunar", "type": "LUNA_Interactive"}
 {"name": "luna-files", "type": "LUNA_Interactive"}
 {"name": "fuzzel", "type": "LUNA_Interactive"}
 

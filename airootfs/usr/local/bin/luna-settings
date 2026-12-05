@@ -54,6 +54,7 @@ SEARCH = [
     ("system", "Быстрый режим", "анимации размытие тени производительность"),
     ("system", "Переключение столов у края", "рабочие столы край мышь"),
     ("system", "Память", "диск хранилище место корзина"),
+    ("system", "Очистка", "мусор кэш логи освободить место minecraft майнкрафт java джава"),
     ("network", "Wi‑Fi", "беспроводная сеть интернет пароль подключиться"),
     ("network", "Ethernet", "кабель проводная сеть"),
     ("bluetooth", "Bluetooth", "наушники колонка мышь клавиатура сопряжение"),
@@ -871,7 +872,7 @@ tooltip label { color: @on_surface; }
             self.put(group(
                 row(G["bell"], "Не беспокоить", "Уведомления приходят тихо и не всплывают",
                     switch(dnd, lambda on: spawn("makoctl mode " + ("-a" if on else "-r") + " do-not-disturb"))),
-                row(G["island"], "Остров", "Уведомления, громкость и копирование в пилюле над панелью задач",
+                row(G["island"], "Остров", "Пилюля сверху: уведомления, громкость, копирование. В покое скрыта",
                     switch(conf_get("ISLAND", "1") != "0", self.set_island)),
             ), "Уведомления")
             # power
@@ -919,6 +920,8 @@ tooltip label { color: @on_surface; }
             n = len(os.listdir(trash)) if os.path.isdir(trash) else 0
             rows.append(row(G["trash"], "Корзина", "Пусто" if not n else plural(n, "объект", "объекта", "объектов"),
                             cb=lambda: spawn(["luna-files", "trash:///"])))
+            rows.append(row(G["rocket"], "Очистка", "Кэш, логи, корзина, мусор Java и Minecraft",
+                            cb=lambda: spawn(["luna-clean"])))
             rows.append(row(G["folder"], "Открыть в Файлах", None, cb=lambda: spawn(["luna-files"])))
             self.put(group(*rows), "Память")
 

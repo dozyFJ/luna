@@ -4,4 +4,5 @@
 for _ in {1..50}; do pgrep -x plymouthd >/dev/null || break; sleep 0.1; done
 luna perf init >/dev/null 2>&1
 luna theme apply --no-reload >/dev/null 2>&1
+exec >/dev/null 2>&1   # keep the boot screen clean; Hyprland writes its own log in $XDG_RUNTIME_DIR/hypr
 if command -v start-hyprland >/dev/null; then exec start-hyprland; else exec Hyprland; fi

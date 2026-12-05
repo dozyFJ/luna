@@ -676,8 +676,7 @@ undershoot, overshoot { background: none; }
     class Start(Panel):
         def __init__(self):
             super().__init__("start", Gtk.Align.CENTER, Gtk.Align.END, 640)
-            on = os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0"
-            self.card.set_margin_bottom(0 if on else 12)    # the island reserves its own strip
+            self.card.set_margin_bottom(12)
             self.card.get_style_context().add_class("startcard")
             self.apps, self.by_id = [], {}
 
@@ -980,8 +979,9 @@ undershoot, overshoot { background: none; }
 
     class Island(Gtk.Window):
         SW, SH = 640, 120                       # surface; only the pill takes input
-        GAP = 8                                 # px between taskbar and pill
-        SIZES = {"idle": (112, 30), "media": (270, 34), "osd": (310, 44), "notify": (470, 84)}
+        GAP = 8                                 # px between the screen top and the pill
+        # idle = hidden: the pill folds up into the top edge and takes no input
+        SIZES = {"idle": (96, 0), "media": (270, 34), "osd": (310, 44), "notify": (470, 84)}
 
         def __init__(self):
             super().__init__()
@@ -989,12 +989,10 @@ undershoot, overshoot { background: none; }
             if vis: self.set_visual(vis)
             self.set_app_paintable(True)
             LS.init_for_window(self); LS.set_namespace(self, "luna-island")
-            # bottom centre, right above the taskbar; it reserves its idle height so windows
-            # stop above it and panels (Start) open above it. Overlay layers are arranged after
-            # Waybar (top layer), so the reserved strip always stacks on top of the taskbar.
-            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_anchor(self, LS.Edge.BOTTOM, True)
-            LS.set_margin(self, LS.Edge.BOTTOM, self.GAP); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
-            LS.set_exclusive_zone(self, self.SIZES["idle"][1])
+            # top centre, hidden until something happens; reserves no space (floats over windows)
+            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_anchor(self, LS.Edge.TOP, True)
+            LS.set_margin(self, LS.Edge.TOP, self.GAP); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            LS.set_exclusive_zone(self, 0)
             self.set_size_request(self.SW, self.SH)
             self.da = Gtk.DrawingArea(); self.add(self.da)
             self.da.connect("draw", self.draw)
@@ -1002,7 +1000,7 @@ undershoot, overshoot { background: none; }
             self.connect("button-press-event", self.click)
             self.mode, self.content, self.until = "idle", None, 0.0
             self.w, self.h = self.SIZES["idle"]; self.vw = self.vh = 0.0
-            self.queue, self.media = [], None
+            self.queue, self.media, self.media_shown = [], None, None
             self.seen = max([n["id"] for n in notifications(True, True)] or [0])
             self.accent = (0.56, 0.86, 1.0); self.load_accent()
             self.tick_n, self.last_min, self.last_rect = 0, "", None
@@ -1039,8 +1037,14 @@ undershoot, overshoot { background: none; }
                 self.media = (t, a) if t else None
             if self.mode in ("idle", "media") and self.queue:
                 self.next()
-            elif self.mode in ("idle", "media"):
-                self.mode = "media" if self.media else "idle"
+            elif self.mode == "idle" and self.media and self.media != self.media_shown:
+                # a new track starts: show it for a moment, then fold away again
+                self.media_shown = self.media
+                self.mode, self.until = "media", time.monotonic() + 5.0
+            elif self.mode == "media" and not self.media:
+                self.mode = "idle"
+            if not self.media:
+                self.media_shown = None
             return True
 
         def next(self):
@@ -1051,7 +1055,7 @@ undershoot, overshoot { background: none; }
                 if luna_conf("SOUNDS", "1") == "1":
                     run("luna sound notify")
             else:
-                self.mode, self.content = ("media" if self.media else "idle"), None
+                self.mode, self.content = "idle", None
 
         def osd(self, kind, val, muted=False):
             if self.mode == "notify" and kind != "ws":
@@ -1091,7 +1095,7 @@ undershoot, overshoot { background: none; }
         # animation: critically-damped spring toward the mode's size
         def frame(self):
             now = time.monotonic()
-            if self.mode in ("notify", "osd") and now > self.until:
+            if self.mode in ("notify", "osd", "media") and now > self.until:
                 self.next()
             tw, th = self.SIZES[self.mode]
             moving = False
@@ -1102,15 +1106,16 @@ undershoot, overshoot { background: none; }
                 moving |= abs(t - x) > 0.4 or abs(vel) > 0.05
             self.tick_n += 1
             mm = time.strftime("%H:%M")
-            if moving or (self.mode == "media" and self.tick_n % 3 == 0) or mm != self.last_min:
-                self.last_min = mm
+            if moving or (self.mode == "media" and self.tick_n % 3 == 0):
                 self.da.queue_draw()
-                rect = (int((self.SW - self.w) / 2), int(self.SH - self.h), int(self.w) + 1, int(self.h) + 1)
+                hidden = self.mode == "idle" and self.h < 6
+                rect = (0, 0, 0, 0) if hidden else (int((self.SW - self.w) / 2), 0, int(self.w) + 1, int(self.h) + 1)
                 if rect != self.last_rect:
                     self.last_rect = rect
                     gw = self.get_window()
                     if gw:
-                        gw.input_shape_combine_region(cairo.Region(cairo.RectangleInt(*rect)), 0, 0)
+                        reg = cairo.Region() if hidden else cairo.Region(cairo.RectangleInt(*rect))
+                        gw.input_shape_combine_region(reg, 0, 0)
             return True
 
         def text(self, cr, s, x, y, w, size, weight=400, rgba=(1, 1, 1, 1), center=False):
@@ -1123,21 +1128,25 @@ undershoot, overshoot { background: none; }
             return lay.get_pixel_size()[1]
 
         def draw(self, w, cr):
+            if self.h < 1.5:
+                cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
+                return False
+            self.draw_pill(cr)
+            return False
+
+        def draw_pill(self, cr):
             cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
             cr.set_operator(cairo.OPERATOR_OVER)
-            cr.translate(0, self.SH - self.h)       # pill sits on the bottom edge, grows upward
-            W, H = self.w, self.h; x0 = (self.SW - W) / 2; r = min(H / 2, 28)
+            W, H = self.w, max(0.0, self.h); x0 = (self.SW - W) / 2; r = min(H / 2, 28)
             cr.new_sub_path()
             for cx, cy, a0 in ((x0 + W - r, r, -90), (x0 + W - r, H - r, 0), (x0 + r, H - r, 90), (x0 + r, r, 180)):
                 cr.arc(cx, cy, r, math.radians(a0), math.radians(a0 + 90))
-            cr.close_path(); cr.set_source_rgba(0.035, 0.04, 0.047, 0.97); cr.fill()
+            cr.close_path(); cr.set_source_rgba(0.035, 0.04, 0.047, 0.97 * min(1.0, H / 14)); cr.fill()
             tw, th = self.SIZES[self.mode]
             a = max(0.0, 1 - (abs(tw - W) + abs(th - H)) / 70)      # content fades in as the pill settles
             if a <= 0.02: return False
             ac = self.accent
-            if self.mode == "idle":
-                self.text(cr, time.strftime("%H:%M"), x0, (H - 16) / 2, W, 10.5, 500, (1, 1, 1, .88 * a), True)
-            elif self.mode == "media":
+            if self.mode == "media":
                 t = time.monotonic()
                 for i in range(3):
                     bh = 6 + 8 * (0.5 + 0.5 * math.sin(t * (5 + i * 1.7) + i))

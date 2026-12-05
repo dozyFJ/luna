@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""luna-clean — LUNA Cleanup (GTK3): frees space from junk.
+
+  luna-clean            open the window
+  luna-clean --list     print what can be cleaned (no changes)
+
+User junk is deleted directly, and only inside known cache/log locations — never saves, mods,
+screenshots, documents or settings. System junk (pacman cache, orphan packages, journal,
+crash dumps) goes through one fixed helper, /usr/local/lib/luna/luna-clean-root, started with
+pkexec: polkit asks for the password, the helper accepts only its fixed action names.
+"""
+import glob, os, pwd, shutil, subprocess, sys, threading, time
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
+CACHE = os.environ.get("XDG_CACHE_HOME", HOME + "/.cache")
+DATA = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+UID = os.getuid()
+USER = pwd.getpwuid(UID).pw_name
+ROOT_HELPER = "/usr/local/lib/luna/luna-clean-root"
+
+G = dict(trash="", image="", web="", box="", java="", game="",
+         clock="", code="", pkg="", db="", log="", bug="",
+         disk="", check="", magic="󰃢", refresh="", lock="")
+
+
+# ── helpers (no GTK) ──────────────────────────────────────────────
+def size_text(n):
+    if n < 1024:
+        return f"{n} Б"
+    v = float(n)
+    for u in ("КБ", "МБ", "ГБ", "ТБ", "ПБ"):
+        v /= 1024
+        if v < 1024 or u == "ПБ":
+            t = f"{v:.0f}" if v >= 100 else f"{v:.1f}".rstrip("0").rstrip(".")
+            return t.replace(".", ",") + " " + u
+
+
+def plural(n, one, few, many):
+    n10, n100 = n % 10, n % 100
+    w = one if n10 == 1 and n100 != 11 else few if 2 <= n10 <= 4 and not 12 <= n100 <= 14 else many
+    return f"{n} {w}"
+
+
+def sh(cmd, timeout=10):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout).stdout.strip()
+    except Exception:
+        return ""
+
+
+def measure(path):
+    """(bytes, files) of a file or tree; never follows symlinks."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return 0, 0
+    if not os.path.isdir(path) or os.path.islink(path):
+        return st.st_size, 1
+    total, files = 0, 0
+    for d, dirs, fs in os.walk(path, followlinks=False):
+        for f in fs:
+            try:
+                total += os.lstat(os.path.join(d, f)).st_size; files += 1
+            except OSError:
+                pass
+    return total, files
+
+
+def remove(path):
+    """Delete a file, a symlink (not its target) or a whole tree. Returns bytes freed."""
+    size, _ = measure(path)
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+    except OSError:
+        return 0
+    return size if not os.path.lexists(path) else size - measure(path)[0]
+
+
+def children(d):
+    try:
+        return [os.path.join(d, n) for n in os.listdir(d)]
+    except OSError:
+        return []
+
+
+def pid_alive(pid):
+    try:
+        os.kill(int(pid), 0); return True
+    except (OSError, ValueError):
+        return False
+
+
+# where Minecraft lives: vanilla/TLauncher, Prism/MultiMC/PolyMC/ATLauncher instances, flatpaks
+def minecraft_dirs():
+    dirs = [HOME + "/.minecraft", HOME + "/.tlauncher"]
+    for launcher in ("PrismLauncher", "multimc", "MultiMC", "polymc", "PolyMC"):
+        base = f"{DATA}/{launcher}"
+        dirs += glob.glob(f"{base}/instances/*/.minecraft") + glob.glob(f"{base}/instances/*/minecraft")
+    dirs += glob.glob(f"{DATA}/ATLauncher/instances/*") + glob.glob(HOME + "/.var/app/*/.minecraft")
+    dirs += glob.glob(HOME + "/.var/app/*/data/PrismLauncher/instances/*/.minecraft")
+    return [d for d in dict.fromkeys(dirs) if os.path.isdir(d)]
+
+
+def minecraft_launchers():
+    out = []
+    for launcher in ("PrismLauncher", "multimc", "MultiMC", "polymc", "PolyMC", "ATLauncher"):
+        out += glob.glob(f"{DATA}/{launcher}") + glob.glob(f"{HOME}/.var/app/*/data/{launcher}")
+    return [d for d in out if os.path.isdir(d)]
+
+
+BROWSER_CACHES = ["mozilla", "chromium", "google-chrome", "BraveSoftware", "vivaldi", "opera",
+                  "librewolf", "zen", "microsoft-edge", "yandex-browser"]
+DEV_CACHES = ["pip", "go-build", "yarn", "pnpm", "npm", "deno", "bun", "JetBrains", "gradle", "ccache", "uv"]
+CLAIMED = {"thumbnails", "luna", "fontconfig"} | set(BROWSER_CACHES) | set(DEV_CACHES)
+
+
+# Each category: id, glyph, title, description, default, targets() -> paths to delete
+def t_trash():
+    base = f"{DATA}/Trash"
+    return children(f"{base}/files") + children(f"{base}/info") + children(f"{base}/expunged")
+
+
+def t_thumbs():
+    return children(f"{CACHE}/thumbnails")
+
+
+def t_browser():
+    out = []
+    for b in BROWSER_CACHES:
+        out += children(f"{CACHE}/{b}")
+    return out
+
+
+def t_appcache():
+    return [p for p in children(CACHE) if os.path.basename(p) not in CLAIMED]
+
+
+def t_temp():
+    """Old (> 1 day) top-level things in /tmp that belong to this user."""
+    out, now = [], time.time()
+    for p in children("/tmp"):
+        n = os.path.basename(p)
+        if n.startswith((".", "systemd-private", "hsperfdata_", "tmux-", "ssh-", "pulse-", "luna")):
+            continue
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if st.st_uid == UID and now - st.st_mtime > 86400:
+            out.append(p)
+    return out
+
+
+def t_java():
+    out = children(HOME + "/.java/deployment/cache") + children(f"{CACHE}/JNA")
+    for d in [HOME] + minecraft_dirs():
+        out += glob.glob(f"{d}/hs_err_pid*.log") + glob.glob(f"{d}/replay_pid*.log")
+    for p in children(f"/tmp/hsperfdata_{USER}"):       # perf files of JVMs that are gone
+        if not pid_alive(os.path.basename(p)):
+            out.append(p)
+    return out
+
+
+def t_minecraft():
+    """Logs, crash reports, debug dumps and launcher web caches. Never saves, mods, screenshots."""
+    out = []
+    for d in minecraft_dirs():
+        for sub in ("logs", "crash-reports", "debug", "webcache", "webcache2"):
+            out += children(f"{d}/{sub}")
+        out += [p for p in glob.glob(f"{d}/*.log") + glob.glob(f"{d}/launcher_log*.txt")
+                if os.path.isfile(p)]
+    for l in minecraft_launchers():
+        out += children(f"{l}/logs") + children(f"{l}/cache")
+        out += [p for p in glob.glob(f"{l}/*.log") if os.path.isfile(p)]
+    return out
+
+
+def t_dev():
+    out = []
+    for c in DEV_CACHES:
+        out += children(f"{CACHE}/{c}")
+    for p in (HOME + "/.gradle/caches", HOME + "/.m2/repository", HOME + "/.npm/_cacache",
+              HOME + "/.cargo/registry/cache", HOME + "/.cargo/git/db"):
+        out += children(p)
+    return out
+
+
+USER_CATS = [
+    ("trash", G["trash"], "Корзина", "Файлы, которые вы удалили", True, t_trash),
+    ("thumbs", G["image"], "Миниатюры", "Превью картинок и видео — создадутся снова", True, t_thumbs),
+    ("browser", G["web"], "Кэш браузеров", "Firefox, Chromium и другие. Вкладки, пароли и история остаются", True, t_browser),
+    ("appcache", G["box"], "Кэш приложений", "Временные данные программ в ~/.cache", True, t_appcache),
+    ("minecraft", G["game"], "Minecraft: логи и краши",
+     "logs, crash-reports, debug, кэш лаунчеров. Миры, моды и скриншоты не трогаются", True, t_minecraft),
+    ("java", G["java"], "Java: мусор", "Отчёты о падениях JVM (hs_err), кэш Java, остатки hsperfdata", True, t_java),
+    ("temp", G["clock"], "Временные файлы", "Старше суток в /tmp", True, t_temp),
+    ("dev", G["code"], "Кэш разработчика", "Gradle, Maven, npm, pip, Cargo — скачаются заново при сборке", False, t_dev),
+]
+
+
+# system: sizes are read as the user; cleaning goes through pkexec + the fixed helper
+def paccache_saved(args):
+    """(bytes, candidates) paccache would free — dry run, no changes."""
+    import re
+    out = sh(["paccache", "-d", "-v"] + args, 30)
+    m = re.search(r"(\d+) candidates? \(disk space saved: ([\d.]+) (B|KiB|MiB|GiB|TiB)\)", out)
+    if not m:
+        return 0, 0
+    mul = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40}[m.group(3)]
+    return int(float(m.group(2)) * mul), int(m.group(1))
+
+
+def s_pkgcache():
+    desc = "Скачанные пакеты. Останется по одной версии каждого"
+    if not shutil.which("paccache"):
+        size, files = measure("/var/cache/pacman/pkg")
+        return size, files, desc
+    old, n1 = paccache_saved(["-k1"])
+    gone, n2 = paccache_saved(["-uk0"])
+    return old + gone, n1 + n2, desc
+
+
+def s_orphans():
+    names = sh(["pacman", "-Qdtq"]).split()
+    if not names:
+        return 0, 0, "Пакеты, которые больше ничему не нужны"
+    total = 0
+    for line in sh(["pacman", "-Qi"] + names, 20).splitlines():
+        if line.startswith(("Installed Size", "Установленный размер")):
+            v = line.split(":", 1)[1].strip().replace(",", ".").split()
+            try:
+                mul = {"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}.get(v[1], 1)
+                total += int(float(v[0]) * mul)
+            except (IndexError, ValueError):
+                pass
+    return total, len(names), "Не нужны: " + ", ".join(names[:6]) + ("…" if len(names) > 6 else "")
+
+
+def s_journal():
+    size, files = measure("/var/log/journal")
+    keep = 50 << 20
+    return max(0, size - keep), files, "Системный журнал. Останутся последние 50 МБ"
+
+
+def s_coredumps():
+    size, files = measure("/var/lib/systemd/coredump")
+    return size, files, "Снимки памяти упавших программ"
+
+
+SYS_CATS = [
+    ("pkgcache", G["pkg"], "Кэш пакетов pacman", True, s_pkgcache),
+    ("journal", G["log"], "Журнал системы", True, s_journal),
+    ("coredumps", G["bug"], "Дампы падений", True, s_coredumps),
+    ("orphans", G["db"], "Ненужные пакеты", False, s_orphans),
+]
+
+
+def scan():
+    """[(id, glyph, title, desc, default, size, count, system, targets)]"""
+    out = []
+    for cid, gl, title, desc, dflt, fn in USER_CATS:
+        try:
+            targets = fn()
+        except Exception:
+            targets = []
+        size = files = 0
+        for p in targets:
+            s, f = measure(p); size += s; files += f
+        out.append((cid, gl, title, desc, dflt, size, files, False, targets))
+    if os.path.exists("/usr/bin/pacman") or os.path.exists("/var/log/journal"):
+        for cid, gl, title, dflt, fn in SYS_CATS:
+            try:
+                size, files, desc = fn()
+            except Exception:
+                size, files, desc = 0, 0, ""
+            out.append((cid, gl, title, desc, dflt, size, files, True, []))
+    return out
+
+
+def clean_user(targets, progress=None):
+    freed, n = 0, len(targets)
+    for i, p in enumerate(targets):
+        freed += remove(p)
+        if progress and (i % 20 == 0 or i == n - 1):
+            progress(i + 1, n)
+    return freed
+
+
+def clean_system(ids):
+    ids = [i for i in ids if i in {c[0] for c in SYS_CATS}]
+    if not ids:
+        return True, ""
+    if not os.path.exists(ROOT_HELPER):
+        return False, "Нет помощника " + ROOT_HELPER
+    try:
+        r = subprocess.run(["pkexec", ROOT_HELPER] + ids, capture_output=True, text=True, timeout=600)
+    except Exception as e:
+        return False, str(e)
+    if r.returncode in (126, 127):
+        return False, "Пароль не подтверждён"
+    return r.returncode == 0, (r.stderr or r.stdout).strip()
+
+
+def island(pct, text):
+    try:
+        fd = os.open(f"{RUN}/luna-shell.fifo", os.O_WRONLY | os.O_NONBLOCK)
+        os.write(fd, f"island prog {int(pct)} {text}\n".encode()); os.close(fd)
+    except OSError:
+        pass
+
+
+def disk_free():
+    v = os.statvfs(HOME)
+    return v.f_bavail * v.f_frsize, v.f_blocks * v.f_frsize
+
+
+# ── UI ────────────────────────────────────────────────────────────
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk, GLib, Gio
+    GLib.set_prgname("luna-clean")
+    GLib.set_application_name("Очистка")
+
+    CSS = """
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
+window.lc { background-color: @surface; color: @on_surface; }
+label { color: @on_surface; }
+.muted, .muted label { color: @on_surface_variant; }
+.g { font-size: 16px; color: @primary; min-width: 28px; }
+button { background-image: none; background-color: transparent; border: none; box-shadow: none; text-shadow: none;
+         color: @on_surface; border-radius: 18px; padding: 6px 12px; min-height: 0; }
+button:hover { background-color: alpha(@primary, 0.14); }
+button label { color: inherit; }
+.page { padding: 22px 26px 18px 26px; }
+.hero { background-image: linear-gradient(120deg, alpha(@primary_container, 0.95), alpha(@secondary_container, 0.8));
+        border-radius: 26px; padding: 20px 24px; }
+.hero label { color: @on_primary_container; }
+.hero .big { font-size: 30px; font-weight: 300; }
+.hero .g { color: @on_primary_container; font-size: 34px; min-width: 52px; }
+.h2 { font-size: 14px; font-weight: 700; margin: 16px 4px 4px 4px; color: @on_surface_variant; }
+.group { background-color: @surface_container_high; border-radius: 22px; }
+.rowbtn { border-radius: 0; padding: 11px 16px; }
+.group > *:first-child { border-top-left-radius: 22px; border-top-right-radius: 22px; }
+.group > *:last-child { border-bottom-left-radius: 22px; border-bottom-right-radius: 22px; }
+.t { font-weight: 600; }
+.size { font-weight: 700; }
+.sep { background-color: alpha(@outline_variant, 0.6); min-height: 1px; margin: 0 16px; }
+check { min-width: 20px; min-height: 20px; border-radius: 7px; border: 2px solid @outline; background-image: none;
+        background-color: transparent; box-shadow: none; }
+check:checked { background-color: @primary; border-color: @primary; color: @on_primary; }
+.accent { background-color: @primary; border-radius: 20px; padding: 10px 24px; }
+.accent label { color: @on_primary; font-weight: 700; }
+.accent:hover { background-color: alpha(@primary, 0.85); }
+.accent:disabled { background-color: alpha(@on_surface, 0.12); }
+.accent:disabled label { color: alpha(@on_surface, 0.4); }
+.pill { background-color: @surface_container_high; border-radius: 20px; padding: 10px 18px; }
+.bar { background-color: @surface_container; padding: 12px 26px; }
+progressbar trough { min-height: 8px; border-radius: 4px; background-color: alpha(@on_primary_container, 0.18); border: none; }
+progressbar progress { min-height: 8px; border-radius: 4px; background-color: @primary; border: none; }
+dialog, .dlg { background-color: @surface_container; }
+dialog .dialog-action-area button { background-color: @surface_container_high; padding: 8px 18px; }
+dialog .dialog-action-area button.destructive-action { background-color: @error; }
+dialog .dialog-action-area button.destructive-action label { color: @surface; }
+scrolledwindow, viewport { background-color: transparent; border: none; }
+undershoot, overshoot { background: none; }
+spinner { color: @primary; }
+"""
+
+    def colors_css():
+        base = ("@define-color background #0F1417; @define-color surface #0F1417;"
+                "@define-color surface_container #1B2023; @define-color surface_container_high #262B2E;"
+                "@define-color on_surface #DFE3E7; @define-color on_surface_variant #BDC8CF;"
+                "@define-color primary #90DCFF; @define-color on_primary #003546;"
+                "@define-color primary_container #004D66; @define-color on_primary_container #C2E8FF;"
+                "@define-color secondary_container #344A52; @define-color on_secondary_container #CFE6F1;"
+                "@define-color outline #879298; @define-color outline_variant #3F484C; @define-color error #FFB4AB;")
+        try:
+            return base + "\n" + open(f"{CFG}/waybar/colors.css").read()
+        except OSError:
+            return base
+
+    provider = Gtk.CssProvider()
+
+    def load_css(*_):
+        try:
+            provider.load_from_data((colors_css() + CSS).encode())
+        except GLib.Error as e:
+            print("css:", e, file=sys.stderr)
+        return False
+
+    load_css()
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+    os.makedirs(f"{CFG}/waybar", exist_ok=True)
+    mon = Gio.File.new_for_path(f"{CFG}/waybar/colors.css").monitor_file(Gio.FileMonitorFlags.NONE, None)
+    mon.connect("changed", lambda *a: GLib.timeout_add(250, load_css))
+
+    def css(w, *cls):
+        for c in cls:
+            w.get_style_context().add_class(c)
+        return w
+
+    def L(text="", cls=(), xalign=0.0, wrap=False):
+        lab = Gtk.Label(label=text, xalign=xalign)
+        css(lab, *cls)
+        if wrap:
+            lab.set_line_wrap(True); lab.set_max_width_chars(70)
+        return lab
+
+    def bg(work, done):
+        def t():
+            try:
+                r = work()
+            except Exception as e:
+                r = e
+            GLib.idle_add(lambda: (done(r), False)[1])
+        threading.Thread(target=t, daemon=True).start()
+
+    class Win(Gtk.Window):
+        def __init__(self):
+            super().__init__(title="Очистка")
+            css(self, "lc"); self.set_default_size(820, 700); self.set_icon_name("user-trash-full")
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.add(root)
+            sw = Gtk.ScrolledWindow(); sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            self.page = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6), "page")
+            sw.add(self.page); root.pack_start(sw, True, True, 0)
+            bar = css(Gtk.Box(spacing=10), "bar")
+            self.status = L("", ("muted",)); bar.pack_start(self.status, True, True, 0)
+            self.rescan_b = css(Gtk.Button(label="Проверить снова"), "pill")
+            self.rescan_b.connect("clicked", lambda *_: self.rescan())
+            self.go = css(Gtk.Button(label="Очистить"), "accent"); self.go.connect("clicked", lambda *_: self.ask())
+            bar.pack_end(self.go, False, False, 0); bar.pack_end(self.rescan_b, False, False, 0)
+            root.pack_start(bar, False, False, 0)
+            self.connect("destroy", Gtk.main_quit)
+            self.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and (self.close(), True)[1])
+            self.cats, self.checks, self.busy = [], {}, False
+            self.rescan()
+            self.show_all()
+
+        def hero(self, big, sub, pct=None):
+            h = css(Gtk.Box(spacing=16), "hero")
+            h.pack_start(L(G["magic"], ("g",), 0.5), False, False, 0)
+            tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, valign=Gtk.Align.CENTER)
+            self.big = L(big, ("big",)); tb.pack_start(self.big, False, False, 0)
+            self.sub = L(sub); tb.pack_start(self.sub, False, False, 0)
+            if pct is not None:
+                pb = Gtk.ProgressBar(); pb.set_fraction(pct); tb.pack_start(pb, False, False, 4)
+            h.pack_start(tb, True, True, 0)
+            return h
+
+        def disk_line(self):
+            free, total = disk_free()
+            return f"Свободно {size_text(free)} из {size_text(total)}", 1 - free / total if total else 0
+
+        def rescan(self):
+            if self.busy:
+                return
+            self.busy = True
+            for ch in self.page.get_children():
+                self.page.remove(ch); ch.destroy()
+            self.page.pack_start(self.hero("Ищу мусор…", "Проверяю кэш, логи, корзину"), False, False, 0)
+            sp = Gtk.Spinner(); sp.start(); self.page.pack_start(sp, False, False, 30)
+            self.go.set_sensitive(False); self.status.set_text("")
+            self.page.show_all()
+            bg(scan, self.show_scan)
+
+        def show_scan(self, cats):
+            self.busy = False
+            if isinstance(cats, Exception):
+                cats = []
+            self.cats = cats
+            for ch in self.page.get_children():
+                self.page.remove(ch); ch.destroy()
+            dl, used = self.disk_line()
+            self.page.pack_start(self.hero("", dl, used), False, False, 0)
+            self.checks = {}
+            for system, head in ((False, "Ваши файлы"), (True, "Система — спросит пароль администратора")):
+                rows = [c for c in cats if c[7] == system]
+                if not rows:
+                    continue
+                self.page.pack_start(L(head, ("h2",)), False, False, 0)
+                g = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "group")
+                for i, c in enumerate(rows):
+                    if i:
+                        g.pack_start(css(Gtk.Box(), "sep"), False, False, 0)
+                    g.pack_start(self.cat_row(c), False, False, 0)
+                self.page.pack_start(g, False, False, 0)
+            note = L("Не трогаются: документы, фото, миры и моды Minecraft, настройки программ, пароли браузера.",
+                     ("muted",), 0.0, True)
+            note.set_margin_top(12); self.page.pack_start(note, False, False, 0)
+            self.page.show_all(); self.update_total()
+
+        def cat_row(self, c):
+            cid, gl, title, desc, dflt, size, count, system, _ = c
+            empty = size == 0 and count == 0
+            b = css(Gtk.Button(), "rowbtn")
+            box = Gtk.Box(spacing=14); b.add(box)
+            chk = Gtk.CheckButton(); chk.set_active(dflt and not empty); chk.set_sensitive(not empty)
+            chk.connect("toggled", lambda *_: self.update_total())
+            self.checks[cid] = chk
+            box.pack_start(chk, False, False, 0)
+            box.pack_start(L(gl, ("g",), 0.5), False, False, 0)
+            tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            tb.pack_start(L(title, ("t",)), False, False, 0)
+            tb.pack_start(L(desc, ("muted",), 0.0, True), False, False, 0)
+            box.pack_start(tb, True, True, 0)
+            if empty:
+                right = "Чисто"
+            elif cid == "orphans":
+                right = f"{plural(count, 'пакет', 'пакета', 'пакетов')} · {size_text(size)}"
+            else:
+                right = size_text(size)
+            box.pack_end(L(right, ("size",) if not empty else ("muted",), 1.0), False, False, 0)
+            b.connect("clicked", lambda *_: chk.get_sensitive() and chk.set_active(not chk.get_active()))
+            b.set_sensitive(not empty)
+            return b
+
+        def chosen(self):
+            return [c for c in self.cats if c[0] in self.checks and self.checks[c[0]].get_active()]
+
+        def update_total(self):
+            sel = self.chosen(); total = sum(c[5] for c in sel)
+            self.big.set_text(f"Можно освободить {size_text(total)}" if total else "Мусора не найдено"
+                              if not any(c[5] for c in self.cats) else "Ничего не выбрано")
+            self.go.set_sensitive(bool(sel) and not self.busy)
+            n = len(sel)
+            self.status.set_text(f"Выбрано: {plural(n, 'пункт', 'пункта', 'пунктов')}" if n else "")
+
+        def ask(self):
+            sel = self.chosen()
+            if not sel:
+                return
+            total = sum(c[5] for c in sel)
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text=f"Удалить {size_text(total)}?")
+            css(d, "dlg")
+            d.format_secondary_text("Будет удалено навсегда, без корзины:\n• " + "\n• ".join(c[2] for c in sel))
+            d.add_button("Отмена", Gtk.ResponseType.CANCEL)
+            ok = d.add_button("Очистить", Gtk.ResponseType.OK); ok.get_style_context().add_class("destructive-action")
+            r = d.run(); d.destroy()
+            if r == Gtk.ResponseType.OK:
+                self.run_clean(sel)
+
+        def run_clean(self, sel):
+            self.busy = True; self.go.set_sensitive(False); self.rescan_b.set_sensitive(False)
+            targets = [p for c in sel if not c[7] for p in c[8]]
+            sys_ids = [c[0] for c in sel if c[7]]
+            before = disk_free()[0]
+            for ch in self.page.get_children():
+                self.page.remove(ch); ch.destroy()
+            self.page.pack_start(self.hero("Очищаю…", ""), False, False, 0)
+            self.pb = Gtk.ProgressBar(); self.page.pack_start(self.pb, False, False, 24)
+            self.page.show_all()
+
+            def prog(i, n):
+                frac = i / n if n else 1
+                GLib.idle_add(lambda: (self.pb.set_fraction(frac), self.sub.set_text(f"{i} из {n}"), False)[2])
+                island(frac * 100 * (0.9 if sys_ids else 1), "Очистка")
+
+            def work():
+                freed = clean_user(targets, prog)
+                ok, msg = True, ""
+                if sys_ids:
+                    GLib.idle_add(lambda: (self.sub.set_text("Система: подтвердите пароль администратора"), False)[1])
+                    ok, msg = clean_system(sys_ids)
+                return freed, ok, msg
+
+            def done(res):
+                self.busy = False; self.rescan_b.set_sensitive(True)
+                if isinstance(res, Exception):
+                    res = (0, False, str(res))
+                freed_user, ok, msg = res
+                freed = max(freed_user, disk_free()[0] - before)
+                island(100, f"Освобождено {size_text(freed)}")
+                self.rescan()
+                GLib.timeout_add(400, lambda: self.after(freed, ok, msg))
+
+            bg(work, done)
+
+        def after(self, freed, ok, msg):
+            if self.busy:
+                return True
+            self.status.set_text(f"{G['check']}  Освобождено {size_text(freed)}"
+                                 + ("" if ok else f" · система: {msg[:80] or 'не получилось'}"))
+            return False
+
+    Win()
+    Gtk.main()
+
+
+def cli_list():
+    total = 0
+    for cid, gl, title, desc, dflt, size, count, system, _ in scan():
+        mark = "*" if dflt else " "
+        print(f"{mark} {cid:10} {size_text(size):>10}  {count:>6}  {title}{'  [root]' if system else ''}")
+        total += size if dflt else 0
+    print(f"  {'default':10} {size_text(total):>10}")
+
+
+if __name__ == "__main__":
+    if "--list" in sys.argv[1:]:
+        cli_list()
+    elif "-h" in sys.argv[1:] or "--help" in sys.argv[1:]:
+        print(__doc__.strip())
+    else:
+        main()

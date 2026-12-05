@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Cleanup
+Name[ru]=Очистка
+GenericName=Disk Cleanup
+GenericName[ru]=Очистка диска
+Comment=Free space: caches, logs, trash, Java and Minecraft junk
+Comment[ru]=Освободить место: кэш, логи, корзина, мусор Java и Minecraft
+Exec=luna-clean
+Icon=user-trash-full
+Terminal=false
+Categories=System;Utility;
+Keywords=clean;cache;junk;trash;disk;minecraft;java;очистка;мусор;кэш;диск;
