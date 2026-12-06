@@ -31,6 +31,7 @@ file_permissions=(
   ["/usr/local/bin/luna"]="0:0:755"
   ["/usr/local/bin/luna-live-user"]="0:0:755"
   ["/usr/local/bin/luna-shell"]="0:0:755"
+  ["/usr/local/lib/luna/luna-drivers"]="0:0:755"
   ["/usr/local/bin/luna-compat"]="0:0:755"
   ["/usr/local/bin/luna-android"]="0:0:755"
   ["/usr/local/lib/luna/luna-sun"]="0:0:755"

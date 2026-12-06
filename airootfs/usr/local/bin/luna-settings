@@ -19,7 +19,7 @@ RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 THEMEDIR = os.environ.get("LUNA_THEMEDIR", "/usr/share/luna/themes")
 AVATAR_COLORS = ["4FC3F0", "B39DDB", "F48FB1", "80CBC4", "FFCC80", "C5E1A5"]
 
-G = dict(home="", pc="", wifi="", bt="", brush="", apps="", user="",
+G = dict(chip="󰘚", home="", pc="", wifi="", bt="", brush="", apps="", user="",
          clock="", update="", info="", search="", right="", down="",
          sun="󰖙", moon="", vol="", mute="", mic="", bell="", bolt="",
          battery="", plug="", disk="", lock="", key="", globe="",
@@ -37,6 +37,7 @@ PAGES = [  # id, title, glyph, subtitle (home cards / search)
     ("apps", "Приложения", G["apps"], "Приложения по умолчанию, установленные"),
     ("accounts", "Учётные записи", G["user"], "Профиль, аватар, пароль, другие пользователи"),
     ("time", "Время и язык", G["clock"], "Часовой пояс, язык, раскладки клавиатуры"),
+    ("drivers", "Драйверы", G["chip"], "Автопоиск и установка драйверов"),
     ("updates", "Обновления", G["update"], "Обновление системы и приложений"),
     ("about", "О системе", G["info"], "Устройство, процессор, память, версия"),
 ]
@@ -69,6 +70,7 @@ SEARCH = [
     ("time", "Синхронизация времени", "ntp интернет время"),
     ("time", "Язык системы", "русский английский украинский локаль"),
     ("time", "Раскладки клавиатуры", "клавиатура язык ввода eng рус"),
+    ("drivers", "Драйверы", "видеокарта nvidia amd intel wi-fi звук принтер отпечаток bluetooth прошивка bios микрокод"),
     ("updates", "Обновления", "pacman обновить пакеты"),
     ("about", "О системе", "процессор память видеокарта ядро версия имя устройства"),
     ("about", "Имя устройства", "переименовать компьютер hostname"),
@@ -139,6 +141,18 @@ def terminal(cmd, hold=True):
                     "alacritty": ["alacritty", "--hold"] if hold else ["alacritty"]}[t]
             spawn(args + ["-e", "sh", "-c", cmd]); return True
     return False
+
+
+def drivers_cmd(items):
+    """Visible-terminal command installing the missing packages of items (official repos, pacman)."""
+    pk = sorted({p for it in items for p in it["missing"]})
+    sv = sorted({x for it in items for x in it.get("services", [])})
+    sync = "-Sy" if os.path.isdir("/run/archiso") else "-Syu"   # installed system: no partial upgrades
+    reboot = any(p in pk for p in ("nvidia-open-dkms", "broadcom-wl-dkms", "intel-ucode", "amd-ucode"))
+    return ("echo 'LUNA: установка драйверов из официальных репозиториев Arch. Потребуется пароль.'; echo; "
+            "sudo pacman " + sync + " --needed " + " ".join(shlex.quote(p) for p in pk)
+            + (" && sudo systemctl enable --now " + " ".join(sv) if sv else "")
+            + "; echo; echo 'Готово." + (" Перезагрузите компьютер." if reboot else "") + " Окно закроется через 5 секунд.'; sleep 5")
 
 
 def size_text(n):
@@ -1289,6 +1303,51 @@ tooltip label { color: @on_surface; }
             write(f"{STATE}/kb", ",".join(kb) + "\n")
             spawn("hyprctl reload")
             notify("Раскладки: " + ", ".join(k.upper() for k in kb))
+
+        # ── Драйверы ──
+        def page_drivers(self):
+            self.new_page("Драйверы", "Поиск по оборудованию этого компьютера")
+            helper = os.path.join(os.environ.get("LUNA_LIB", "/usr/local/lib/luna"), "luna-drivers")
+            head = row(G["chip"], "Сканирую оборудование…", "Видеокарта, Wi‑Fi, звук, Bluetooth, принтеры, датчики")
+            state = {"cmd": ""}
+            btn = B("Установить всё", None, ("accent",), lambda: terminal(state["cmd"], hold=False) if state["cmd"] else None)
+            btn.set_sensitive(False)
+            self.put(group(head, row(G["rocket"], "Установить недостающее",
+                                     "Из официальных репозиториев Arch. Откроется терминал, пароль вводите вы", btn)))
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.put(box)
+
+            def done(out):
+                try:
+                    r = json.loads(out)
+                except Exception:
+                    head.title.set_text("Не удалось просканировать"); return
+                m = r["machine"]
+                need = [it for it in r["items"] if not it["ok"]]
+                head.title.set_text("Все драйверы на месте" if not need else
+                                    f"Можно установить: {plural(len(need), 'компонент', 'компонента', 'компонентов')}")
+                head.sub.set_text(" · ".join(x for x in (f"{m.get('vendor', '')} {m.get('product', '')}".strip(),
+                                                         m.get("cpu", ""), "ноутбук" if m.get("laptop") else "") if x))
+                if need:
+                    state["cmd"] = drivers_cmd(need)
+                    btn.set_sensitive(True)
+                rows = []
+                for it in r["items"]:
+                    sub = it["device"] + (" — " + it["note"] if it.get("note") else "")
+                    if it["ok"]:
+                        w = L("✓ установлено", ("muted",))
+                    else:
+                        sub += "\nНужно: " + " ".join(it["missing"])
+                        w = B("Установить", None, (), lambda it=it: terminal(drivers_cmd([it]), hold=False))
+                    rows.append(row(None, it["title"], sub, w))
+                box.pack_start(L("Найдено", ("h2",)), False, False, 0)
+                box.pack_start(group(*rows), False, False, 0)
+                if r.get("unbound"):
+                    box.pack_start(L("Без драйвера", ("h2",)), False, False, 0)
+                    box.pack_start(group(*[row(None, d["name"], f"{d['bus'].upper()} {d['ven']}:{d['dev']} — в ядре нет "
+                                                               "драйвера; обычно это значит, что устройство в Linux не поддерживается")
+                                           for d in r["unbound"]]), False, False, 0)
+                box.show_all()
+            bg(lambda: sh([helper, "scan"], 40), done)
 
         # ── Обновления ──
         def page_updates(self):

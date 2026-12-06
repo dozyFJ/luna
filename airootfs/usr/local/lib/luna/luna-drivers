@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""luna-drivers — what this computer needs: scan the hardware, match it to Arch packages.
+
+  luna-drivers scan            JSON: computer, devices, recommended packages, devices without a driver
+  luna-drivers report          the same, readable
+  luna-drivers command         the install command for everything missing (prints it, runs nothing)
+  luna-drivers rules FILE      run the rules on a device list from another machine (JSON)
+
+On Linux almost every driver is already in the kernel; what a machine may still need is
+firmware, the GPU's userspace (Vulkan, video decoding), CPU microcode, and a few services
+(Bluetooth, printing, fingerprint, Thunderbolt). All of it comes from the official Arch
+repositories, signed, through pacman — nothing is downloaded from vendor sites.
+Reads /sys only; root is never needed for the scan.
+"""
+import glob, json, os, re, subprocess, sys
+
+LIVE = os.path.isdir("/run/archiso")
+
+
+def rd(p, default=""):
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return default
+
+
+# ── names from hwdata (optional) ──────────────────────────────────
+_ids = {}
+
+
+def _load_ids(kind):
+    if kind in _ids:
+        return _ids[kind]
+    vendors, devices = {}, {}
+    path = {"pci": "/usr/share/hwdata/pci.ids", "usb": "/usr/share/hwdata/usb.ids"}[kind]
+    ven = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                if line.startswith("C "):
+                    break
+                if not line.startswith("\t"):
+                    ven = line[:4].lower(); vendors[ven] = line[6:].strip()
+                elif not line.startswith("\t\t") and ven:
+                    devices[(ven, line[1:5].lower())] = line[7:].strip()
+    except OSError:
+        pass
+    _ids[kind] = (vendors, devices)
+    return _ids[kind]
+
+
+def name_of(kind, ven, dev):
+    vendors, devices = _load_ids(kind)
+    v = vendors.get(ven, ven)
+    d = devices.get((ven, dev), dev)
+    return f"{v} {d}".strip()
+
+
+# ── scan this machine ─────────────────────────────────────────────
+def scan_local():
+    devs = []
+    for d in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        cls = rd(d + "/class")[2:6]
+        drv = os.path.basename(os.readlink(d + "/driver")) if os.path.islink(d + "/driver") else ""
+        ven, dev = rd(d + "/vendor")[2:].lower(), rd(d + "/device")[2:].lower()
+        devs.append(dict(bus="pci", cls=cls, ven=ven, dev=dev, driver=drv, name=name_of("pci", ven, dev)))
+    for d in sorted(glob.glob("/sys/bus/usb/devices/*")):
+        if not os.path.isfile(d + "/idVendor"):
+            continue
+        ven, dev = rd(d + "/idVendor").lower(), rd(d + "/idProduct").lower()
+        if ven == "1d6b":  # root hubs
+            continue
+        ifcls, drv = set(), set()
+        for i in glob.glob(d + "/" + os.path.basename(d) + ":*"):
+            ifcls.add(rd(i + "/bInterfaceClass").lower())
+            if os.path.islink(i + "/driver"):
+                drv.add(os.path.basename(os.readlink(i + "/driver")))
+        devs.append(dict(bus="usb", cls=",".join(sorted(ifcls)), ven=ven, dev=dev, driver=",".join(sorted(drv)),
+                         name=(rd(d + "/manufacturer") + " " + rd(d + "/product")).strip() or name_of("usb", ven, dev)))
+    cpu = ""
+    for line in rd("/proc/cpuinfo").splitlines():
+        if line.startswith("vendor_id"):
+            cpu = line.split(":", 1)[1].strip(); break
+    model = ""
+    for line in rd("/proc/cpuinfo").splitlines():
+        if line.startswith("model name"):
+            model = line.split(":", 1)[1].strip(); break
+    chassis = rd("/sys/class/dmi/id/chassis_type")
+    machine = dict(vendor=rd("/sys/class/dmi/id/sys_vendor"), product=rd("/sys/class/dmi/id/product_name"),
+                   laptop=chassis in ("8", "9", "10", "14", "31", "32") or bool(glob.glob("/sys/class/power_supply/BAT*")),
+                   cpu_vendor=cpu, cpu=model, iio=bool(glob.glob("/sys/bus/iio/devices/iio:device*")),
+                   virtual=subprocess.run(["systemd-detect-virt", "-q"]).returncode == 0 if os.path.exists("/usr/bin/systemd-detect-virt") else False)
+    return machine, devs
+
+
+# ── rules ─────────────────────────────────────────────────────────
+FW = {"8086": "linux-firmware-intel", "10ec": "linux-firmware-realtek", "14c3": "linux-firmware-mediatek",
+      "168c": "linux-firmware-atheros", "17cb": "linux-firmware-atheros", "14e4": "linux-firmware-broadcom",
+      "1002": "linux-firmware-amdgpu", "10de": "linux-firmware-nvidia", "1969": "linux-firmware-atheros"}
+FINGERPRINT = {"06cb", "27c6", "138a", "1c7a", "2808", "10a5", "298d"}
+
+
+def rules(machine, devs):
+    """-> list of items {cat, title, device, packages, services, note, needed}"""
+    items = []
+
+    def add(cat, title, device, packages, services=(), note=""):
+        items.append(dict(cat=cat, title=title, device=device, packages=list(packages), services=list(services), note=note))
+
+    if machine.get("cpu_vendor") == "GenuineIntel":
+        add("cpu", "Микрокод процессора", machine.get("cpu", "Intel"), ["intel-ucode"],
+            note="Исправления ошибок и уязвимостей процессора от Intel")
+        if machine.get("laptop"):
+            add("power", "Охлаждение Intel", machine.get("cpu", "Intel"), ["thermald"], ["thermald"],
+                note="Не даёт ноутбуку перегреваться под нагрузкой")
+    elif machine.get("cpu_vendor") == "AuthenticAMD":
+        add("cpu", "Микрокод процессора", machine.get("cpu", "AMD"), ["amd-ucode"])
+    if machine.get("laptop"):
+        add("power", "Режимы питания", "батарея", ["power-profiles-daemon"], ["power-profiles-daemon"],
+            note="Экономия / баланс / производительность")
+
+    for d in devs:
+        ven, dev, cls = d["ven"], d["dev"], d["cls"]
+        if d["bus"] == "pci":
+            if cls.startswith("03"):                       # display
+                if ven == "8086":
+                    pk = ["mesa", "vulkan-intel", "intel-media-driver", "linux-firmware-intel"]
+                    if int(dev or "0", 16) < 0x1600:          # older than Broadwell: VA-API through i965
+                        pk[2] = "libva-intel-driver"
+                    add("gpu", "Видеокарта Intel", d["name"], pk, note="3D, Vulkan (игры, DXVK), аппаратное видео")
+                elif ven == "1002":
+                    add("gpu", "Видеокарта AMD", d["name"], ["mesa", "vulkan-radeon", "linux-firmware-amdgpu", "linux-firmware-radeon"],
+                        note="3D, Vulkan (игры, DXVK), аппаратное видео")
+                elif ven == "10de":
+                    if int(dev or "0", 16) >= 0x1E00:         # Turing (GTX 16 / RTX 20) and newer
+                        add("gpu", "Видеокарта NVIDIA", d["name"],
+                            ["nvidia-open-dkms", "nvidia-utils", "linux-zen-headers", "linux-firmware-nvidia"],
+                            note="Драйвер NVIDIA (открытые модули ядра). После установки — перезагрузка")
+                    else:
+                        add("gpu", "Видеокарта NVIDIA (старая)", d["name"], ["mesa", "linux-firmware-nvidia"],
+                            note="Для этой серии в репозиториях Arch остался только открытый драйвер nouveau; "
+                                 "Vulkan и игры будут медленными")
+            elif cls.startswith("02"):                     # network
+                fw = FW.get(ven)
+                kind = "Wi‑Fi" if cls == "0280" else "Сетевая карта"
+                pk = [fw] if fw else []
+                if ven == "14e4" and cls == "0280" and not d["driver"]:
+                    pk += ["broadcom-wl-dkms", "linux-zen-headers"]
+                if pk:
+                    add("net", kind, d["name"], pk)
+            elif cls in ("0403", "0401"):                  # audio
+                pk = ["sof-firmware", "alsa-ucm-conf"] if ven == "8086" else ["alsa-ucm-conf"]
+                if ven == "1002":
+                    pk.append("linux-firmware-amd")
+                add("audio", "Звук", d["name"], pk, note="Встроенные динамики и микрофоны ноутбука")
+            elif cls == "0c0a" or "thunderbolt" in d["name"].lower():
+                add("tb", "Thunderbolt / USB4", d["name"], ["bolt"], ["bolt"])
+        else:
+            ifc = set(cls.split(",")) if cls else set()
+            if "e0" in ifc:
+                add("bt", "Bluetooth", d["name"], ["bluez", "bluez-utils", FW.get(_bt_fw(ven), "linux-firmware-intel")],
+                    ["bluetooth"])
+            if ven in FINGERPRINT:
+                add("fp", "Сканер отпечатков", d["name"], ["fprintd"], note="Вход по отпечатку пальца (настройка — в «Учётные записи»)")
+            if "07" in ifc:
+                pk = ["cups", "system-config-printer"]
+                if ven == "03f0":
+                    pk.append("hplip")
+                elif ven in ("04a9", "04b8", "04f9"):
+                    pk.append("gutenprint")
+                add("print", "Принтер", d["name"], pk, ["cups"])
+            if "0e" in ifc or ("ff" in ifc and "camera" in d["name"].lower()):
+                pass                                        # webcams: uvcvideo is in the kernel
+    if machine.get("iio"):
+        add("sens", "Датчики (поворот экрана, освещённость)", "IIO", ["iio-sensor-proxy"])
+    if not machine.get("virtual"):
+        add("fw", "Обновления прошивок (BIOS/UEFI, SSD, док-станции)", machine.get("product") or "компьютер",
+            ["fwupd"], note="Прошивки от производителей через LVFS; ставятся только с вашего согласия")
+
+    # merge duplicates (e.g. two Intel network devices)
+    seen, out = {}, []
+    for it in items:
+        k = (it["cat"], it["title"], tuple(it["packages"]))
+        if k in seen:
+            if it["device"] not in seen[k]["device"]:
+                seen[k]["device"] += "; " + it["device"]
+            continue
+        seen[k] = it
+        out.append(it)
+    return out
+
+
+def _bt_fw(usb_vendor):
+    return {"8087": "8086", "0bda": "10ec", "0cf3": "168c", "0e8d": "14c3", "0a5c": "14e4", "13d3": "14c3",
+            "0489": "14c3"}.get(usb_vendor, "8086")
+
+
+def unbound(devs):
+    """Devices the kernel has no driver for (excluding bridges, host controllers, plain hubs)."""
+    out = []
+    for d in devs:
+        if d["driver"]:
+            continue
+        if d["bus"] == "pci" and (d["cls"][:2] in ("06", "08", "11", "05") or d["cls"] in ("0c05",)):
+            continue
+        if d["bus"] == "usb" and (not d["cls"] or d["cls"] in ("09", "e0")):
+            continue
+        out.append(d)
+    return out
+
+
+def installed_set(pkgs):
+    if not pkgs:
+        return set()
+    if os.environ.get("LUNA_PKGLIST"):          # testing: judge against an image's package list
+        have = set(open(os.environ["LUNA_PKGLIST"]).read().split())
+        return {p for p in pkgs if p in have}
+    r = subprocess.run(["pacman", "-Qq"] + sorted(set(pkgs)), capture_output=True, text=True)
+    return set(r.stdout.split())
+
+
+def evaluate(machine, devs):
+    items = rules(machine, devs)
+    have = installed_set([p for it in items for p in it["packages"]]) if (os.path.exists("/usr/bin/pacman") or os.environ.get("LUNA_PKGLIST")) else set()
+    for it in items:
+        it["missing"] = [p for p in it["packages"] if p not in have]
+        it["ok"] = not it["missing"]
+    return dict(machine=machine, items=items, unbound=unbound(devs), live=LIVE)
+
+
+def install_command(items):
+    pk = sorted({p for it in items for p in it.get("missing", it["packages"])})
+    sv = sorted({s for it in items if it.get("missing", it["packages"]) for s in it["services"]})
+    if not pk:
+        return ""
+    sync = "-Sy" if LIVE else "-Syu"        # installed system: never a partial upgrade
+    cmd = ("echo 'LUNA: установка драйверов из официальных репозиториев Arch. Потребуется пароль.'; echo; "
+           f"echo 'Пакеты: {' '.join(pk)}'; echo; sudo pacman {sync} --needed {' '.join(pk)}")
+    if sv:
+        cmd += " && sudo systemctl enable --now " + " ".join(sv)
+    reboot = any(p in pk for p in ("nvidia-open-dkms", "broadcom-wl-dkms", "intel-ucode", "amd-ucode"))
+    cmd += ("; echo; echo 'Готово." + (" Перезагрузите компьютер, чтобы драйверы заработали." if reboot else "")
+            + " Окно можно закрыть.'; read -r _")
+    return cmd
+
+
+def main(argv):
+    if argv[:1] == ["rules"] and len(argv) == 2:
+        data = json.load(open(argv[1], encoding="utf-8"))
+        res = evaluate(data["machine"], data["devices"])
+        res["command"] = install_command(res["items"])
+        print(json.dumps(res, ensure_ascii=False, indent=1))
+        return 0
+    machine, devs = scan_local()
+    res = evaluate(machine, devs)
+    if argv[:1] == ["scan"]:
+        print(json.dumps(res, ensure_ascii=False))
+    elif argv[:1] == ["command"]:
+        print(install_command(res["items"]))
+    else:
+        m = res["machine"]
+        print(f"{m['vendor']} {m['product']} · {m['cpu']} · {'ноутбук' if m['laptop'] else 'ПК'}")
+        for it in res["items"]:
+            print(("✓ " if it["ok"] else "✗ ") + f"{it['title']}: {it['device']}  [{' '.join(it['packages'])}]"
+                  + (f"  нужно: {' '.join(it['missing'])}" if it["missing"] else ""))
+        for d in res["unbound"]:
+            print(f"? без драйвера: {d['name']} ({d['bus']} {d['ven']}:{d['dev']} класс {d['cls']})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
