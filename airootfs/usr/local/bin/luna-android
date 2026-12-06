@@ -1,0 +1,474 @@
+#!/usr/bin/env python3
+"""luna-android — Android apps on LUNA through Waydroid (GTK 3).
+
+  luna-android                 the manager: install/start Android, Play Store, apps, settings
+  luna-android open FILE.apk   what Files does on double-click: asks first, then installs
+  luna-android info FILE.apk   print what the APK is (no GTK, installs nothing)
+  luna-android check           print Waydroid / binder / GPU status (no GTK)
+
+How it fits LUNA:
+  * Waydroid runs a full Android (LineageOS, ART runtime) in a container on the same kernel;
+    with multi-window on, every Android app is its own Hyprland window with its own taskbar entry,
+    and Waydroid writes .desktop files, so the apps show up in Start like any other program.
+  * Nothing is in the base system: Waydroid and the Android image (~1 GB, with Google Play
+    when chosen) are installed on request in a visible terminal, with your password.
+  * An APK is installed only after the user presses "Установить" in our dialog; files from
+    the internet are marked and get no "don't ask again".
+  * GPU: Intel/AMD use Mesa (hardware acceleration); NVIDIA and VMs fall back to software
+    rendering, which this tool sets up for you.
+"""
+import hashlib, os, re, shutil, struct, subprocess, sys, zipfile
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
+DATA = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
+UNCERTIFIED = "https://www.google.com/android/uncertified"
+
+
+# ── APK inspection (zip + binary AndroidManifest.xml; installs nothing) ──
+def _axml_strings(buf):
+    """String pool of a binary XML chunk -> list of str."""
+    if len(buf) < 36 or struct.unpack_from("<H", buf, 8)[0] != 0x0001:
+        return []
+    _t, _h, size, count, _styles, flags, sstart, _st = struct.unpack_from("<HHIIIIII", buf, 8)
+    utf8 = bool(flags & 0x100)
+    offs = struct.unpack_from("<%dI" % count, buf, 36)
+    base, out = 8 + sstart, []
+    for o in offs:
+        p = base + o
+        try:
+            if utf8:
+                n = buf[p]; p += 2 if n & 0x80 else 1
+                n = buf[p]
+                if n & 0x80:
+                    n = ((n & 0x7F) << 8) | buf[p + 1]; p += 2
+                else:
+                    p += 1
+                out.append(buf[p:p + n].decode("utf-8", "replace"))
+            else:
+                n = struct.unpack_from("<H", buf, p)[0]; p += 2
+                if n & 0x8000:
+                    n = ((n & 0x7FFF) << 16) | struct.unpack_from("<H", buf, p)[0]; p += 2
+                out.append(buf[p:p + n * 2].decode("utf-16-le", "replace"))
+        except (IndexError, struct.error):
+            out.append("")
+    return out
+
+
+def _manifest(buf):
+    """-> (package, versionName, label_or_None, permissions, abis_needed_from_manifest)."""
+    strings = _axml_strings(buf)
+    pkg = ver = label = ""
+    perms, sdk = [], ""
+    p = 8 + struct.unpack_from("<I", buf, 12)[0] if strings else len(buf)
+    while p + 8 <= len(buf):
+        typ, hsz, csz = struct.unpack_from("<HHI", buf, p)
+        if csz <= 0:
+            break
+        if typ == 0x0102:  # start element
+            name_i = struct.unpack_from("<I", buf, p + 20)[0]
+            acount = struct.unpack_from("<H", buf, p + 28)[0]
+            tag = strings[name_i] if name_i < len(strings) else ""
+            for k in range(acount):
+                a = p + 36 + k * 20
+                an, araw, _sz, _r, atype, adata = struct.unpack_from("<IIHBBI", buf, a + 4)
+                key = strings[an] if an < len(strings) else ""
+                val = strings[araw] if araw != 0xFFFFFFFF and araw < len(strings) else (
+                    str(adata) if atype in (0x10, 0x11) else "")
+                if tag == "manifest" and key == "package":
+                    pkg = val
+                elif tag == "manifest" and key == "versionName":
+                    ver = val
+                elif tag == "application" and key == "label" and val and atype == 0x03:
+                    label = val
+                elif tag == "uses-permission" and key == "name":
+                    perms.append(val)
+                elif tag == "uses-sdk" and key == "minSdkVersion":
+                    sdk = val
+        p += csz
+    return pkg, ver, label, perms, sdk
+
+
+DANGEROUS = {"READ_SMS": "SMS", "SEND_SMS": "отправка SMS", "READ_CONTACTS": "контакты", "CAMERA": "камера",
+             "RECORD_AUDIO": "микрофон", "ACCESS_FINE_LOCATION": "точное местоположение",
+             "READ_CALL_LOG": "журнал звонков", "CALL_PHONE": "звонки", "SYSTEM_ALERT_WINDOW": "поверх других окон",
+             "REQUEST_INSTALL_PACKAGES": "установка других приложений", "BIND_ACCESSIBILITY_SERVICE": "спец. возможности",
+             "MANAGE_EXTERNAL_STORAGE": "все файлы", "READ_EXTERNAL_STORAGE": "файлы"}
+
+
+def apk_info(path):
+    r = dict(path=path, name=os.path.basename(path), ok=False, package="", version="", label="",
+             perms=[], risky=[], abis=[], arm_only=False, split=False, size=0, sha256="", origin="", downloaded=False)
+    try:
+        r["size"] = os.path.getsize(path)
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for c in iter(lambda: f.read(1 << 20), b""):
+                h.update(c)
+        r["sha256"] = h.hexdigest()
+        with zipfile.ZipFile(path) as z:
+            names = z.namelist()
+            if "AndroidManifest.xml" not in names:
+                return r
+            pkg, ver, label, perms, sdk = _manifest(z.read("AndroidManifest.xml"))
+            r.update(ok=bool(pkg), package=pkg, version=ver, label=label, perms=perms, min_sdk=sdk)
+            abis = sorted({n.split("/")[1] for n in names if n.startswith("lib/") and n.count("/") >= 2})
+            r["abis"] = abis
+            r["arm_only"] = bool(abis) and not any(a in ("x86_64", "x86") for a in abis)
+            r["split"] = any(n.endswith(".apk") for n in names) or path.lower().endswith((".xapk", ".apks"))
+    except (OSError, zipfile.BadZipFile, struct.error, IndexError) as e:
+        r["error"] = str(e)
+        return r
+    r["risky"] = sorted({DANGEROUS[p.rsplit(".", 1)[-1]] for p in r["perms"] if p.rsplit(".", 1)[-1] in DANGEROUS})
+    for attr in ("user.xdg.origin.url", "user.xdg.referrer.url"):
+        try:
+            r["origin"] = os.getxattr(path, attr).decode(errors="replace")
+            break
+        except (OSError, AttributeError):
+            pass
+    real = os.path.realpath(path)
+    r["downloaded"] = bool(r["origin"]) or any(real.startswith(os.path.join(HOME, d) + os.sep) for d in ("Downloads", "Загрузки"))
+    return r
+
+
+# ── system state ──────────────────────────────────────────────────
+def gpu_vendors():
+    v = set()
+    d = "/sys/class/drm"
+    for c in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        p = f"{d}/{c}/device/vendor"
+        if re.fullmatch(r"card\d+", c) and os.path.isfile(p):
+            v.add({"0x8086": "intel", "0x1002": "amd", "0x10de": "nvidia"}.get(open(p).read().strip(), "other"))
+    return v
+
+
+def hw_accel():
+    v = gpu_vendors()
+    virt = subprocess.run(["systemd-detect-virt", "-q"]).returncode == 0 if shutil.which("systemd-detect-virt") else False
+    return bool(v & {"intel", "amd"}) and not virt
+
+
+def binder_ok():
+    if os.path.exists("/dev/binderfs") or os.path.exists("/dev/binder"):
+        return True
+    try:
+        return "binder" in open("/proc/filesystems").read()
+    except OSError:
+        return False
+
+
+def waydroid(*args, timeout=15):
+    try:
+        p = subprocess.run(["waydroid", *args], capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout + p.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+
+
+def status():
+    s = dict(installed=bool(shutil.which("waydroid")), binder=binder_ok(), hw=hw_accel(),
+             initialized=os.path.isfile("/var/lib/waydroid/waydroid.cfg"), session=False, gapps=False, apps=[])
+    if s["installed"]:
+        rc, out = waydroid("status")
+        s["session"] = "RUNNING" in out.split("Session:")[-1][:30] if "Session:" in out else False
+        try:
+            cfg = open("/var/lib/waydroid/waydroid.cfg").read()
+            s["gapps"] = "GAPPS" in cfg.upper()
+        except OSError:
+            pass
+        if s["session"]:
+            rc, out = waydroid("app", "list", timeout=20)
+            cur = {}
+            for line in out.splitlines():
+                if line.startswith("Name:"):
+                    cur = {"name": line[5:].strip()}
+                elif line.startswith("packageName:"):
+                    cur["package"] = line.split(":", 1)[1].strip()
+                    s["apps"].append(cur)
+    return s
+
+
+def setup_command(gapps=True):
+    """Root part, run in a visible terminal: install, image, container service, GPU fallback."""
+    soft = "" if hw_accel() else (
+        "echo; echo 'Видеокарта без поддержки Mesa (NVIDIA или виртуальная машина): включаю программную отрисовку.'; "
+        "sudo sh -c \"grep -q '^ro.hardware.gralloc' /var/lib/waydroid/waydroid_base.prop || "
+        "printf 'ro.hardware.gralloc=default\\nro.hardware.egl=swiftshader\\n' >> /var/lib/waydroid/waydroid_base.prop\"; ")
+    return ("echo 'Установка Android (Waydroid). Потребуется пароль.'; echo; "
+            "sudo pacman -S --needed waydroid python-pyclip && "
+            "echo && echo 'Загрузка образа Android (около 1 ГБ" + (", с Google Play" if gapps else "") + ")…' && "
+            "sudo waydroid init -f -s " + ("GAPPS" if gapps else "VANILLA") + " && " + soft +
+            "sudo systemctl enable --now waydroid-container && "
+            "echo && echo 'Готово — окно можно закрыть, Android запустится из «Android» в меню «Пуск».'; read -r _")
+
+
+def gsf_id_command():
+    return ("echo 'ID устройства для Google Play (нужен пароль):'; echo; "
+            "sudo waydroid shell -- sh -c \"sqlite3 /data/data/com.google.android.gsf/databases/gservices.db "
+            "\\\"select value from main where name='android_id';\\\"\"; echo; "
+            "echo 'Скопируйте число и вставьте его на странице " + UNCERTIFIED + "'; "
+            "echo 'Через 5–10 минут перезапустите Android — Play Store заработает.'; read -r _")
+
+
+def cli_info(path):
+    i = apk_info(path)
+    for k in ("name", "ok", "package", "label", "version", "min_sdk", "abis", "arm_only", "split", "risky",
+              "size", "downloaded", "origin", "sha256"):
+        print(f"{k:10} {i.get(k)}")
+    return 0 if i["ok"] else 1
+
+
+def cli_check():
+    s = status()
+    print("waydroid  ", "да" if s["installed"] else "не установлен")
+    print("binder    ", "да" if s["binder"] else "нет (нужно ядро linux-zen)")
+    print("образ     ", ("да" + (", Google Play" if s["gapps"] else "")) if s["initialized"] else "нет")
+    print("сеанс     ", "запущен" if s["session"] else "остановлен")
+    print("ускорение ", "GPU (Mesa)" if s["hw"] else "программная отрисовка", "·", ", ".join(sorted(gpu_vendors())) or "—")
+    for a in s["apps"]:
+        print("app       ", a.get("package"), "·", a.get("name"))
+    return 0
+
+
+# ── GTK ───────────────────────────────────────────────────────────
+def gui(argv):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib, Gdk
+    for _p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
+               os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
+        if _p and os.path.isfile(os.path.join(_p, "lunaui.py")):
+            sys.path.insert(0, _p)
+            break
+    import lunaui
+    try:
+        colors = open(CFG + "/waybar/colors.css", "rb").read()
+    except OSError:
+        colors = b""
+    css = (b"@define-color surface #0F1417; @define-color surface_container #1B2023; @define-color primary #90DCFF;"
+           b"@define-color on_primary #003546; @define-color error #FFB4AB;" + colors + b"""
+    window.luna-android { background: @surface; }
+    .la-card { background: @surface_container; border-radius: 20px; padding: 16px 18px; }
+    .la-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
+    .la-big { font-size: 18px; font-weight: 700; }
+    .la-muted { opacity: 0.68; }
+    .la-ok { color: @primary; }
+    button.la-primary { background: @primary; color: @on_primary; border-radius: 18px; padding: 6px 18px;
+                        background-image: none; border: none; box-shadow: none; font-weight: 700; }
+    button.la-flat { border-radius: 18px; padding: 6px 14px; }
+    """)
+    prov = Gtk.CssProvider()
+    try:
+        prov.load_from_data(css)
+    except GLib.Error as e:
+        print("css:", e, file=sys.stderr)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def label(text, cls=(), markup=False):
+        l = Gtk.Label(xalign=0)
+        (l.set_markup if markup else l.set_text)(text)
+        l.set_line_wrap(True)
+        for c in cls:
+            l.get_style_context().add_class(c)
+        return l
+
+    def button(text, cb, primary=False):
+        b = Gtk.Button(label=text)
+        b.get_style_context().add_class("la-primary" if primary else "la-flat")
+        b.connect("clicked", lambda *_: cb())
+        return b
+
+    def in_terminal(cmd):
+        for t in (["kitty", "--title", "LUNA · Android"], ["foot", "-T", "LUNA"], ["alacritty", "-T", "LUNA"]):
+            if shutil.which(t[0]):
+                return subprocess.Popen(t + ["sh", "-c", cmd], start_new_session=True)
+        return None
+
+    def start_session():
+        if not status()["session"]:
+            subprocess.Popen(["waydroid", "session", "start"], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        # each Android app in its own LUNA window, not one big phone screen
+        GLib.timeout_add_seconds(8, lambda: (waydroid("prop", "set", "persist.waydroid.multi_windows", "true"), False)[1])
+
+    def dialog(title, sub=None):
+        d = Gtk.Dialog(modal=True)
+        d.get_style_context().add_class("luna-android")
+        d.set_default_size(480, -1)
+        lunaui.titlebar(d, title, icon="android", sub=sub)
+        box = d.get_content_area()
+        box.set_border_width(18)
+        box.set_spacing(8)
+        return d, box
+
+    def confirm_apk(path):
+        i = apk_info(path)
+        s = status()
+        d, box = dialog("Приложение Android")
+        if not i["ok"]:
+            box.pack_start(label(f"«{i['name']}» не похоже на приложение Android (.apk)."), False, False, 0)
+            box.pack_start(button("Закрыть", lambda: d.response(1), True), False, False, 6)
+            d.show_all(); d.run(); d.destroy()
+            return 1
+        box.pack_start(label(GLib.markup_escape_text(i["label"] or i["package"]), ("la-big",), markup=True), False, False, 0)
+        box.pack_start(label(f"{i['package']} · версия {i['version'] or '?'} · {i['size'] / 1048576:.1f} МБ", ("la-muted",)), False, False, 0)
+        if i["risky"]:
+            box.pack_start(label("Просит доступ: " + ", ".join(i["risky"])), False, False, 0)
+        if i["arm_only"]:
+            box.pack_start(label("⚠ Только для ARM (" + ", ".join(i["abis"]) + "). На этом ПК (x86) без "
+                                 "трансляции ARM приложение, скорее всего, не запустится."), False, False, 0)
+        if i["split"]:
+            box.pack_start(label("⚠ Это набор split-APK (.xapk/.apks) — установите его через Play Store или "
+                                 "распакуйте основной APK."), False, False, 0)
+        if i["downloaded"]:
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            w.get_style_context().add_class("la-warn")
+            w.pack_start(label("⚠ Файл скачан из интернета" + (":\n" + i["origin"] if i["origin"] else ".")), False, False, 0)
+            w.pack_start(label("Устанавливайте приложения только из источников, которым доверяете.", ("la-muted",)), False, False, 0)
+            box.pack_start(w, False, False, 6)
+        if not s["installed"] or not s["initialized"]:
+            box.pack_start(label("Android ещё не установлен — сначала установите его в «Android» (меню «Пуск»).",
+                                 ("la-muted",)), False, False, 0)
+        row = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=8)
+        row.pack_start(button("Отмена", lambda: d.response(1)), False, False, 0)
+        go = button("Установить" if s["initialized"] else "Установить Android…", lambda: d.response(0), True)
+        row.pack_start(go, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        d.show_all()
+        res = d.run()
+        d.destroy()
+        if res != 0:
+            return 1
+        if not s["installed"] or not s["initialized"]:
+            in_terminal(setup_command(True))
+            return 0
+        start_session()
+        d2, box2 = dialog("Установка", i["label"] or i["package"])
+        st = label("Запуск Android и установка…")
+        bar = Gtk.ProgressBar()
+        box2.pack_start(st, False, False, 0)
+        box2.pack_start(bar, False, False, 0)
+        close = button("Закрыть", lambda: d2.response(0), True)
+        close.set_sensitive(False)
+        box2.pack_start(close, False, False, 6)
+        d2.show_all()
+        pulse = GLib.timeout_add(120, lambda: (bar.pulse(), True)[1])
+
+        def work():
+            import time
+            for _ in range(60):                    # wait for the Android session (first start is slow)
+                if status()["session"]:
+                    break
+                time.sleep(2)
+            rc, out = waydroid("app", "install", path, timeout=300)
+            GLib.idle_add(done, rc, out)
+
+        def done(rc, out):
+            GLib.source_remove(pulse)
+            bar.set_fraction(1.0)
+            st.set_text("Установлено — приложение появится в меню «Пуск»." if rc == 0 else "Не получилось: " + (out[-300:] or f"код {rc}"))
+            close.set_sensitive(True)
+        import threading
+        threading.Thread(target=work, daemon=True).start()
+        d2.run()
+        d2.destroy()
+        return 0
+
+    class Manager:
+        def __init__(self):
+            self.win = Gtk.Window(title="Android")
+            self.win.get_style_context().add_class("luna-android")
+            self.win.set_default_size(640, 560)
+            lunaui.titlebar(self.win, "Android", icon="android", sub="Waydroid",
+                            menu=[("Обновить", self.refresh), None, ("Закрыть", Gtk.main_quit)])
+            self.win.connect("destroy", Gtk.main_quit)
+            sw = Gtk.ScrolledWindow()
+            self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
+            sw.add(self.box)
+            self.win.add(sw)
+            self.refresh()
+            self.win.show_all()
+
+        def card(self, title):
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            c.get_style_context().add_class("la-card")
+            c.pack_start(label(title, ("la-big",)), False, False, 0)
+            self.box.pack_start(c, False, False, 0)
+            return c
+
+        def refresh(self):
+            for ch in self.box.get_children():
+                self.box.remove(ch)
+            s = status()
+            c = self.card("Android")
+            ok = lambda b, t, f: c.pack_start(label(("✓ " if b else "✗ ") + (t if b else f), ("la-ok",) if b else ()), False, False, 0)
+            ok(s["binder"], "Ядро поддерживает Android (binder)", "Нет binder в ядре — нужно ядро linux-zen")
+            ok(s["installed"], "Waydroid установлен", "Waydroid не установлен")
+            ok(s["initialized"], "Образ Android" + (" с Google Play" if s["gapps"] else ""), "Образ Android не загружен")
+            ok(s["hw"], "Ускорение GPU (Mesa)", "Программная отрисовка (NVIDIA или виртуальная машина) — медленнее")
+            row = Gtk.Box(spacing=8)
+            if not s["installed"] or not s["initialized"]:
+                row.pack_start(button("Установить с Google Play…", lambda: in_terminal(setup_command(True)), True), False, False, 0)
+                row.pack_start(button("Без Google…", lambda: in_terminal(setup_command(False))), False, False, 0)
+            elif not s["session"]:
+                row.pack_start(button("Запустить Android", lambda: (start_session(), GLib.timeout_add_seconds(10, lambda: (self.refresh(), False)[1])), True), False, False, 0)
+            else:
+                row.pack_start(button("Остановить", lambda: (waydroid("session", "stop"), self.refresh())), False, False, 0)
+                row.pack_start(button("Весь экран Android", lambda: subprocess.Popen(["waydroid", "show-full-ui"], start_new_session=True)), False, False, 0)
+            c.pack_start(row, False, False, 4)
+            if s["gapps"]:
+                c = self.card("Google Play")
+                c.pack_start(label("Google не пускает в Play Store «несертифицированные» устройства. Один раз "
+                                   "зарегистрируйте ID этого Android на странице Google (вход в аккаунт — ваш)."), False, False, 0)
+                row = Gtk.Box(spacing=8)
+                row.pack_start(button("Показать ID устройства", lambda: in_terminal(gsf_id_command())), False, False, 0)
+                row.pack_start(button("Открыть страницу регистрации", lambda: subprocess.Popen(["xdg-open", UNCERTIFIED], start_new_session=True)), False, False, 0)
+                c.pack_start(row, False, False, 4)
+            c = self.card("Приложения")
+            if not s["session"]:
+                c.pack_start(label("Запустите Android, чтобы увидеть приложения. Файлы .apk открываются двойным щелчком в «Файлах».",
+                                   ("la-muted",)), False, False, 0)
+            for a in s["apps"]:
+                r = Gtk.Box(spacing=8)
+                r.pack_start(label(a.get("name", "")), True, True, 0)
+                r.pack_start(button("Открыть", lambda p=a.get("package"): subprocess.Popen(["waydroid", "app", "launch", p], start_new_session=True), True), False, False, 0)
+                r.pack_start(button("Удалить", lambda p=a.get("package"): (waydroid("app", "remove", p, timeout=60), self.refresh())), False, False, 0)
+                c.pack_start(r, False, False, 0)
+            if s["session"]:
+                c.pack_start(button("Установить APK…", self.pick), False, False, 4)
+            self.box.show_all()
+
+        def pick(self):
+            fc = Gtk.FileChooserNative(title="Приложение Android", transient_for=self.win, action=Gtk.FileChooserAction.OPEN)
+            f = Gtk.FileFilter()
+            f.set_name("Приложения Android (.apk)")
+            f.add_pattern("*.apk")
+            fc.add_filter(f)
+            if fc.run() == Gtk.ResponseType.ACCEPT:
+                subprocess.Popen([sys.argv[0], "open", fc.get_filename()], start_new_session=True)
+            fc.destroy()
+
+    if len(argv) >= 2 and argv[0] == "open":
+        p = argv[1]
+        if p.startswith("file://"):
+            from urllib.parse import unquote, urlparse
+            p = unquote(urlparse(p).path)
+        return confirm_apk(os.path.abspath(p))
+    Manager()
+    Gtk.main()
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["info"] and len(argv) == 2:
+        return cli_info(argv[1])
+    if argv[:1] == ["check"]:
+        return cli_check()
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    return gui(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

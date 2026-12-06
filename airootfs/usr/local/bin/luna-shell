@@ -169,9 +169,10 @@ def ui():
 window { background-color: transparent; }
 #backdrop-sidebar { background-color: alpha(black, 0.10); }
 #backdrop-cc { background-color: alpha(black, 0.38); }
-.card { background-color: alpha(@surface_container, 0.97); color: @on_surface;
-        border-radius: 28px; padding: 18px; box-shadow: 0 10px 32px alpha(black, 0.35); }
-.section { background-color: alpha(@surface_container_high, 0.75); border-radius: 22px; padding: 12px; }
+.card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
+        color: @on_surface; border: 1px solid @glass_rim; border-radius: 28px; padding: 18px;
+        box-shadow: inset 0 1px 0 0 @glass_hi, 0 10px 32px alpha(black, 0.30); }
+.section { background-color: @glass_soft; border-radius: 22px; padding: 12px; }
 label { color: @on_surface; }
 .muted { color: @on_surface_variant; }
 .time { font-size: 40px; font-weight: 300; }
@@ -184,12 +185,12 @@ button:hover { background-color: alpha(@primary, 0.16); }
 button label { color: inherit; }
 .icon { font-size: 16px; }
 .iconbtn { min-width: 36px; min-height: 36px; padding: 0; border-radius: 18px; }
-.tile { background-color: @surface_container_high; border-radius: 20px; padding: 12px 14px; }
+.tile { background-color: @glass_soft; border-radius: 20px; padding: 12px 14px; }
 .tile:hover { background-color: alpha(@primary, 0.20); }
 .tile.on { background-color: @primary; }
 .tile.on label { color: @on_primary; }
 .tile .icon { font-size: 18px; }
-.seg button { background-color: @surface_container_high; border-radius: 0; padding: 8px 6px; }
+.seg button { background-color: @glass_soft; border-radius: 0; padding: 8px 6px; }
 .seg button:first-child { border-radius: 18px 0 0 18px; }
 .seg button:last-child { border-radius: 0 18px 18px 0; }
 .seg button.on { background-color: @secondary_container; }
@@ -209,25 +210,25 @@ scale slider { min-width: 22px; min-height: 22px; border-radius: 99px; backgroun
 .dot { font-size: 7px; color: @primary; }
 .day.today .dot { color: @on_primary; }
 .wd { font-size: 11px; color: @on_surface_variant; }
-entry { background-color: @surface_container_high; color: @on_surface; border: none; border-radius: 20px;
+entry { background-color: @glass_soft; color: @on_surface; border: none; border-radius: 20px;
         min-height: 40px; padding: 0 16px; box-shadow: none; caret-color: @primary; background-image: none; }
 entry:focus { box-shadow: inset 0 0 0 2px @primary; }
-.event { background-color: @surface_container_high; border-radius: 16px; padding: 8px 6px 8px 14px; }
+.event { background-color: @glass_soft; border-radius: 16px; padding: 8px 6px 8px 14px; }
 .event .tm { color: @primary; font-weight: 600; }
-.notif { background-color: @surface_container_high; border-radius: 18px; padding: 10px 12px; }
+.notif { background-color: @glass_soft; border-radius: 18px; padding: 10px 12px; }
 .notif .app { font-size: 11px; color: @primary; font-weight: 600; }
 .notif .sum { font-weight: 600; }
 #backdrop-start { background-color: alpha(black, 0.10); }
 .startcard { padding: 22px 22px 14px 22px; }
 entry.bigsearch { min-height: 46px; border-radius: 23px; font-size: 14px; }
 entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
-.pill { background-color: @surface_container_high; border-radius: 16px; padding: 4px 14px; }
+.pill { background-color: @glass_soft; border-radius: 16px; padding: 4px 14px; }
 .apptile { padding: 12px 4px 10px 4px; border-radius: 18px; }
 .apptile label { font-size: 12px; }
 .approw { padding: 7px 12px; border-radius: 16px; }
 .approw.first { background-color: alpha(@primary, 0.14); }
 .letter { font-size: 13px; font-weight: 600; color: @primary; margin: 10px 12px 2px 12px; }
-.startfoot { background-color: alpha(@surface_container_high, 0.75); border-radius: 22px; padding: 8px 8px 8px 10px; }
+.startfoot { background-color: @glass_soft; border-radius: 22px; padding: 8px 8px 8px 10px; }
 .pill-flat { padding: 4px 14px 4px 4px; border-radius: 22px; }
 .avatar { background-color: @primary_container; color: @on_primary_container; border-radius: 99px;
           min-width: 34px; min-height: 34px; font-weight: 600; font-size: 15px; }
@@ -247,6 +248,8 @@ undershoot, overshoot { background: none; }
                 "@define-color primary_container #004D66; @define-color on_primary_container #C2E8FF;"
                 "@define-color secondary_container #344A52; @define-color on_secondary_container #CFE6F1;"
                 "@define-color outline #879298; @define-color outline_variant #3F484C;"
+                "@define-color glass #1B2023; @define-color glass_top #1B2023; @define-color glass_bar #1B2023;"
+                "@define-color glass_soft #262B2E; @define-color glass_rim rgba(255,255,255,0.16); @define-color glass_hi rgba(255,255,255,0.10);"
                 "@define-color tertiary #CDC0E9; @define-color error #FFB4AB; @define-color secondary #B4CAD3;")
         return base + "\n" + read(path)
 

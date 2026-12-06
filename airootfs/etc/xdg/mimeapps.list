@@ -1,2 +1,8 @@
 [Default Applications]
-inode/directory=luna-files.desktop
+application/x-ms-dos-executable=luna-compat.desktop
+application/x-msdownload=luna-compat.desktop
+application/x-msi=luna-compat.desktop
+application/x-ms-installer=luna-compat.desktop
+application/vnd.microsoft.portable-executable=luna-compat.desktop
+application/x-dosexec=luna-compat.desktop
+application/vnd.android.package-archive=luna-android-apk.desktop

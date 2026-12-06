@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Android
+Name[ru]=Android
+GenericName=Android apps
+GenericName[ru]=Приложения Android
+Comment=Android apps in LUNA windows (Waydroid), Google Play, APK install
+Comment[ru]=Приложения Android в окнах LUNA (Waydroid), Google Play, установка APK
+Exec=luna-android
+Icon=android
+Terminal=false
+Categories=System;Emulator;
+Keywords=android;waydroid;apk;play;google;андроид;

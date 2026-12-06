@@ -79,8 +79,8 @@ hl.config({
 
         blur = {
             enabled = not lite,
-            size = 6,
-            passes = 2,          -- light: cheap on weak GPUs
+            size = 7,
+            passes = 3,          -- frosted glass behind the bar, Start and panels (AOS look)
             new_optimizations = true,
             ignore_opacity = true,
         },
@@ -137,10 +137,10 @@ hl.animation({ leaf = "borderangle", enabled = false })
 hl.gesture({ fingers = 3, direction = "horizontal", action = "workspace" })
 
 -- blur behind the bar and launcher
-hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },        blur = true })
+hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },        blur = true, ignore_alpha = 0.3 })
 hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" },      blur = true })
 hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
-hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true })
+hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true, ignore_alpha = 0.3 })
 -- notification island drops in from the top edge
 hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide top" })
 hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start)$" }, blur = true })

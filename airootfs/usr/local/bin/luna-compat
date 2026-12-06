@@ -1,0 +1,1141 @@
+#!/usr/bin/env python3
+"""luna-compat — Windows programs on LUNA (Wine / Proton), GTK 3.
+
+  luna-compat                    the manager: installed programs, runners, Wine/Vulkan check
+  luna-compat open FILE          what Files does on double-click (.exe/.msi): always asks first
+  luna-compat launch ID          start an installed program (from its shortcut)
+  luna-compat info FILE          print what the file is (no GTK, runs nothing)
+  luna-compat check              print Wine / Proton / Vulkan status (no GTK)
+
+Rules this tool keeps:
+  * nothing Windows runs without the user pressing "Запустить"/"Установить" in our dialog;
+    a file that came from the internet (browser origin xattr, or lies in Downloads) always asks,
+    and gets no "don't ask again";
+  * every program gets its own Wine prefix under ~/.local/share/luna/windows/prefixes/<id>,
+    isolated from the home folder by default (no Z: drive, own Documents/Desktop);
+  * Wine never registers its own menus or file associations (winemenubuilder is disabled);
+    shortcuts are made by us, and only for programs the user picked;
+  * nothing is installed silently: Wine is installed in a visible terminal with sudo,
+    GE-Proton is downloaded only after a confirmation and checked against its sha512 sum;
+  * no binfmt_misc: a .exe never runs just because something executes it.
+"""
+import hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time
+
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
+CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
+BASE = os.path.join(DATA, "luna", "windows")
+APPS = os.path.join(BASE, "apps")
+PFX = os.path.join(BASE, "prefixes")
+RUNNERS = os.path.join(BASE, "runners")
+LOGS = os.path.join(BASE, "logs")
+ICONS = os.path.join(DATA, "icons", "luna-windows")
+DESKTOP_DIR = os.path.join(DATA, "applications")
+GE_API = "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases/latest"
+WIN_MIME = ("application/x-ms-dos-executable", "application/x-msdownload", "application/x-msi",
+            "application/x-ms-installer", "application/vnd.microsoft.portable-executable",
+            "application/x-dosexec", "application/x-ms-shortcut")
+
+
+# ── file inspection (pure Python, runs nothing) ───────────────────
+MACHINES = {0x14C: ("x86", 32), 0x8664: ("x64", 64), 0xAA64: ("ARM64", 64), 0x1C4: ("ARM", 32),
+            0x200: ("Itanium", 64)}
+
+
+def _utf16_value(blob, key):
+    """Best-effort read of a VERSIONINFO string (CompanyName, ProductName, …)."""
+    k = key.encode("utf-16-le") + b"\0\0"
+    i = blob.find(k)
+    if i < 0:
+        return ""
+    j = i + len(k)
+    while j < len(blob) - 1 and blob[j:j + 2] == b"\0\0":
+        j += 2
+    end = blob.find(b"\0\0", j)
+    while end > 0 and (end - j) % 2:
+        end = blob.find(b"\0\0", end + 1)
+    try:
+        v = blob[j:end].decode("utf-16-le").strip()
+    except UnicodeDecodeError:
+        return ""
+    return v if 0 < len(v) < 120 and v.isprintable() else ""
+
+
+def inspect(path):
+    """What a Windows file is. Never executes it."""
+    r = dict(path=path, name=os.path.basename(path), kind="unknown", arch="", bits=0,
+             gui=None, dotnet=False, signed=False, installer="", company="", product="",
+             size=0, origin="", downloaded=False, sha256="")
+    try:
+        st = os.stat(path)
+        r["size"] = st.st_size
+        with open(path, "rb") as f:
+            head = f.read(4 * 1024 * 1024)
+    except OSError as e:
+        r["error"] = str(e)
+        return r
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    r["sha256"] = h.hexdigest()
+    if head.startswith(bytes.fromhex("D0CF11E0A1B11AE1")):
+        r.update(kind="msi", installer="Windows Installer (MSI)")
+    elif head[:2] == b"MZ" and len(head) > 0x40:
+        off = struct.unpack_from("<I", head, 0x3C)[0]
+        if head[off:off + 4] == b"PE\0\0":
+            mach = struct.unpack_from("<H", head, off + 4)[0]
+            arch, bits = MACHINES.get(mach, (hex(mach), 0))
+            r.update(kind="exe", arch=arch, bits=bits)
+            opt = off + 24
+            magic = struct.unpack_from("<H", head, opt)[0]
+            sub_off, dd_off = (opt + 68, opt + 96) if magic == 0x10B else (opt + 68, opt + 112)
+            try:
+                r["gui"] = struct.unpack_from("<H", head, sub_off)[0] == 2
+                sec = struct.unpack_from("<II", head, dd_off + 4 * 8)
+                clr = struct.unpack_from("<II", head, dd_off + 14 * 8)
+                r["signed"] = sec[1] > 0
+                r["dotnet"] = clr[1] > 0
+            except struct.error:
+                pass
+        else:
+            r.update(kind="dos", arch="DOS", bits=16)
+    blob = head
+    for sig, name in ((b"Inno Setup", "Inno Setup"), (b"Nullsoft", "NSIS"), (b"InstallShield", "InstallShield"),
+                      (b"WiX Toolset", "WiX"), (b"7zS.sfx", "7-Zip SFX"), (b"Squirrel", "Squirrel")):
+        if r["kind"] == "exe" and sig in blob:
+            r["installer"] = name
+            break
+    if not r["installer"] and re.search(r"(setup|install|installer|_inst)", r["name"], re.I):
+        r["installer"] = "установщик"
+    r["company"] = _utf16_value(blob, "CompanyName")
+    r["product"] = _utf16_value(blob, "ProductName") or _utf16_value(blob, "FileDescription")
+    for attr in ("user.xdg.origin.url", "user.xdg.referrer.url"):
+        try:
+            r["origin"] = os.getxattr(path, attr).decode(errors="replace")
+            break
+        except (OSError, AttributeError):
+            pass
+    dl = {os.path.join(HOME, d) for d in ("Downloads", "Загрузки")}
+    try:
+        out = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=3).stdout.strip()
+        if out and out != HOME:
+            dl.add(out)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    real = os.path.realpath(path)
+    r["downloaded"] = bool(r["origin"]) or any(real.startswith(os.path.realpath(d) + os.sep) for d in dl)
+    return r
+
+
+# ── environment: Wine, Proton, Vulkan ─────────────────────────────
+def gpu_vendors():
+    v = set()
+    for d in sorted(os.listdir("/sys/class/drm")) if os.path.isdir("/sys/class/drm") else []:
+        p = f"/sys/class/drm/{d}/device/vendor"
+        if re.fullmatch(r"card\d+", d) and os.path.isfile(p):
+            v.add({"0x8086": "intel", "0x1002": "amd", "0x10de": "nvidia", "0x1af4": "virtio",
+                   "0x1234": "qemu", "0x15ad": "vmware"}.get(open(p).read().strip(), "other"))
+    return v
+
+
+def vulkan_status():
+    """-> (ok, text, drivers). Hardware Vulkan is what DXVK/VKD3D need; lavapipe works but is slow."""
+    icds = []
+    for d in ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"):
+        if os.path.isdir(d):
+            icds += [f for f in os.listdir(d) if f.endswith(".json")]
+    names = sorted({re.sub(r"(_icd)?(\.[a-z0-9_]+)?\.json$", "", f) for f in icds})
+    hw = [n for n in names if n not in ("lvp", "lavapipe")]
+    if not icds:
+        return False, "Vulkan не установлен — DirectX-игры не запустятся (DXVK/VKD3D)", names
+    if not hw:
+        return False, "Только программный Vulkan (lavapipe): DirectX будет очень медленным", names
+    return True, "Vulkan: " + ", ".join(hw), names
+
+
+def vulkan_packages():
+    pk = []
+    for v in gpu_vendors():
+        pk += {"intel": ["vulkan-intel"], "amd": ["vulkan-radeon"], "nvidia": ["nvidia-utils"]}.get(v, [])
+    return pk
+
+
+def wine_version():
+    w = shutil.which("wine")
+    if not w:
+        return ""
+    try:
+        return subprocess.run([w, "--version"], capture_output=True, text=True, timeout=20).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "wine"
+
+
+def runners():
+    """[(id, label, kind, path)]: system Wine, Steam's Proton, GE-Proton (ours or Steam's)."""
+    out = []
+    if shutil.which("wine"):
+        out.append(("wine", "Wine (системный)", "wine", shutil.which("wine")))
+    seen = set()
+    for root in (RUNNERS, HOME + "/.steam/root/compatibilitytools.d", HOME + "/.local/share/Steam/compatibilitytools.d",
+                 HOME + "/.steam/steam/steamapps/common", HOME + "/.local/share/Steam/steamapps/common"):
+        if not os.path.isdir(root):
+            continue
+        for d in sorted(os.listdir(root)):
+            p = os.path.join(root, d)
+            if os.path.isfile(os.path.join(p, "proton")) and os.path.realpath(p) not in seen:
+                seen.add(os.path.realpath(p))
+                out.append((d, d + (" (Steam)" if "steam" in root.lower() else ""), "proton", p))
+    return out
+
+
+def find_runner(rid):
+    for r in runners():
+        if r[0] == rid:
+            return r
+    rs = runners()
+    return rs[0] if rs else None
+
+
+# ── programs (one prefix each) ────────────────────────────────────
+def slug(text):
+    s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40]
+    return s or "app"
+
+
+def load_app(aid):
+    try:
+        with open(os.path.join(APPS, aid + ".json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def save_app(a):
+    os.makedirs(APPS, exist_ok=True)
+    tmp = os.path.join(APPS, a["id"] + ".json.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(a, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, os.path.join(APPS, a["id"] + ".json"))
+
+
+def all_apps():
+    if not os.path.isdir(APPS):
+        return []
+    out = [load_app(f[:-5]) for f in sorted(os.listdir(APPS)) if f.endswith(".json")]
+    return [a for a in out if a]
+
+
+def new_app(info):
+    base = slug(re.sub(r"(?i)[-_ ]?(setup|install(er)?|x64|x86|win(32|64)?|v?\d+(\.\d+)*)", " ",
+                       os.path.splitext(info["name"])[0])) or "app"
+    aid, n = base, 2
+    while load_app(aid) or os.path.exists(os.path.join(PFX, aid)):
+        aid, n = f"{base}-{n}", n + 1
+    rs = runners()
+    return dict(id=aid, name=info.get("product") or os.path.splitext(info["name"])[0], exe="", args=[],
+                runner=rs[0][0] if rs else "wine", dxvk=vulkan_status()[0], vkd3d=vulkan_status()[0],
+                isolate=True, bits=info.get("bits") or 64, created=int(time.time()), shortcuts=[])
+
+
+def prefix_dir(a):
+    return os.path.join(PFX, a["id"])
+
+
+def drive_c(a):
+    r = find_runner(a.get("runner", "wine"))
+    p = prefix_dir(a)
+    return os.path.join(p, "pfx", "drive_c") if r and r[2] == "proton" else os.path.join(p, "drive_c")
+
+
+def to_windows_path(a, path):
+    c = drive_c(a)
+    if path.startswith(c + os.sep):
+        return "C:\\" + path[len(c) + 1:].replace("/", "\\")
+    return path
+
+
+def env_for(a):
+    e = dict(os.environ)
+    e.update(WINEDEBUG=e.get("WINEDEBUG", "-all"), WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=",
+             DXVK_LOG_LEVEL="none", VKD3D_DEBUG="none", WINE_LARGE_ADDRESS_AWARE="1")
+    if a.get("installing"):
+        e["WINEDLLOVERRIDES"] = "winemenubuilder.exe=d"   # installers may need mono/gecko
+    r = find_runner(a.get("runner", "wine"))
+    if r and r[2] == "proton":
+        e.update(STEAM_COMPAT_DATA_PATH=prefix_dir(a),
+                 STEAM_COMPAT_CLIENT_INSTALL_PATH=e.get("STEAM_COMPAT_CLIENT_INSTALL_PATH", HOME + "/.steam/steam"),
+                 PROTON_LOG="0", GAMEID="umu-0", PROTONPATH=r[3])
+        if not a.get("dxvk", True):
+            e["PROTON_USE_WINED3D"] = "1"
+    else:
+        e.update(WINEPREFIX=prefix_dir(a), WINEARCH="win64")
+    os.makedirs(prefix_dir(a), exist_ok=True)
+    return e
+
+
+def command_for(a, target, msi=False):
+    """argv to start target (a Linux path) in a's prefix."""
+    r = find_runner(a.get("runner", "wine"))
+    if not r:
+        raise RuntimeError("Wine не установлен")
+    inner = ["msiexec", "/i", target] if msi else [target] + list(a.get("args", []))
+    if r[2] == "proton":
+        umu = shutil.which("umu-run")
+        if umu:
+            return [umu] + inner
+        return [os.path.join(r[3], "proton"), "run"] + inner
+    return ["wine"] + inner
+
+
+def isolate_prefix(a):
+    """Cut the prefix off from the home folder: no Z: drive, real folders instead of links to ~."""
+    pd = os.path.join(prefix_dir(a), "pfx") if os.path.isdir(os.path.join(prefix_dir(a), "pfx")) else prefix_dir(a)
+    z = os.path.join(pd, "dosdevices", "z:")
+    if os.path.islink(z):
+        os.unlink(z)
+    users = os.path.join(pd, "drive_c", "users")
+    for u in os.listdir(users) if os.path.isdir(users) else []:
+        ud = os.path.join(users, u)
+        for name in os.listdir(ud) if os.path.isdir(ud) else []:
+            p = os.path.join(ud, name)
+            if os.path.islink(p) and os.path.realpath(p).startswith(HOME) and not os.path.realpath(p).startswith(BASE):
+                os.unlink(p)
+                os.makedirs(p, exist_ok=True)
+
+
+def list_exes(a):
+    c = drive_c(a)
+    out = set()
+    skip = re.compile(r"(?i)(unins\d*|uninstall|setup|update|crash|helper|vc_?redist|dotnet|directx|dxsetup|\bwine)")
+    for root, dirs, files in os.walk(c):
+        rl = root.lower()
+        if "/windows" in rl[len(c):len(c) + 9] or "/programdata" in rl or "/users/" in rl and "appdata" not in rl:
+            continue
+        if re.search(r"/(internet explorer|windows nt|windows media player|common files)(/|$)", rl):
+            continue   # Wine's own stand-ins, not the user's programs
+        for f in files:
+            if f.lower().endswith(".exe") and not skip.search(f):
+                out.add(os.path.join(root, f))
+    return out
+
+
+def extract_icon(exe, dest_png):
+    """Icon from the .exe's resources (needs icoutils); False when it can't."""
+    if not (shutil.which("wrestool") and shutil.which("icotool")):
+        return False
+    tmp = dest_png + ".ico"
+    try:
+        with open(tmp, "wb") as f:
+            subprocess.run(["wrestool", "-x", "-t", "14", exe], stdout=f, stderr=subprocess.DEVNULL, timeout=20)
+        if os.path.getsize(tmp) == 0:
+            return False
+        lst = subprocess.run(["icotool", "-l", tmp], capture_output=True, text=True, timeout=10).stdout
+        best, area = None, 0
+        for line in lst.splitlines():
+            m = re.search(r"--index=(\d+) --width=(\d+) --height=(\d+) --bit-depth=(\d+)", line)
+            if m and int(m[2]) * int(m[3]) * (2 if int(m[4]) >= 32 else 1) > area:
+                best, area = m[1], int(m[2]) * int(m[3]) * (2 if int(m[4]) >= 32 else 1)
+        if not best:
+            return False
+        subprocess.run(["icotool", "-x", "--index=" + best, "-o", dest_png, tmp],
+                       stderr=subprocess.DEVNULL, timeout=10)
+        return os.path.isfile(dest_png)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def desktop_quote(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("`", "\\`").replace("$", "\\$") + '"'
+
+
+def make_shortcut(a, exe, name, desktop=False):
+    """Start-menu entry (+ optional desktop copy) that runs exe through `luna-compat launch`."""
+    os.makedirs(ICONS, exist_ok=True)
+    os.makedirs(DESKTOP_DIR, exist_ok=True)
+    key = a["id"] + "-" + slug(os.path.splitext(os.path.basename(exe))[0])
+    png = os.path.join(ICONS, key + ".png")
+    icon = png if extract_icon(exe, png) else "application-x-ms-dos-executable"
+    text = "\n".join([
+        "[Desktop Entry]", "Type=Application", "Name=" + name.replace("\n", " "),
+        "Comment=Программа Windows (" + a["id"] + ")",
+        "Exec=luna-compat launch " + a["id"] + " --exe " + desktop_quote(exe),
+        "Icon=" + icon, "Path=" + os.path.dirname(exe), "Terminal=false", "Categories=Wine;X-LUNA-Windows;",
+        "StartupNotify=true", "X-LUNA-Compat=" + a["id"], ""])
+    path = os.path.join(DESKTOP_DIR, "luna-win-" + key + ".desktop")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path, 0o755)
+    made = [path]
+    if desktop:
+        try:
+            dd = subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True, timeout=3).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            dd = ""
+        dd = dd if dd and dd != HOME else os.path.join(HOME, "Desktop")
+        os.makedirs(dd, exist_ok=True)
+        dp = os.path.join(dd, name.replace("/", "-") + ".desktop")
+        shutil.copy(path, dp)
+        os.chmod(dp, 0o755)
+        made.append(dp)
+    a.setdefault("shortcuts", [])
+    a["shortcuts"] = sorted(set(a["shortcuts"]) | set(made))
+    if not a.get("exe"):
+        a["exe"] = exe
+    a.setdefault("exes", [])
+    if exe not in a["exes"]:
+        a["exes"].append(exe)
+    save_app(a)
+    subprocess.run(["update-desktop-database", DESKTOP_DIR], stderr=subprocess.DEVNULL)
+    return made
+
+
+HINTS = [
+    (r"Library (\S+\.dll) .*not found|could not load .*?(\S+\.dll)", "Не хватает библиотеки {0}. Попробуйте «Winetricks» в настройках программы."),
+    (r"(?i)vulkan|vk_error|dxvk.*(fail|error)", "Ошибка Vulkan/DXVK. Выключите DXVK в настройках программы или установите драйвер Vulkan."),
+    (r"(?i)mscoree|\.net framework|clr", "Программе нужен .NET. Включите Wine Mono или поставьте dotnet через Winetricks."),
+    (r"(?i)d3d(x9|compiler)_\d+", "Нужен DirectX runtime: Winetricks → d3dx9 / d3dcompiler_47."),
+    (r"(?i)anti.?cheat|easyanticheat|battleye|vanguard", "Античит на уровне ядра в Wine не работает — это ограничение, а не ошибка LUNA."),
+    (r"(?i)bad EXE format|not a valid win32|ARM64", "Файл не для x86/x64 — Wine его не запустит."),
+]
+
+
+def explain(log_text):
+    out = []
+    for pat, msg in HINTS:
+        m = re.search(pat, log_text)
+        if m:
+            g = next((x for x in m.groups() if x), "") if m.groups() else ""
+            out.append(msg.format(g))
+    return out
+
+
+# ── CLI (no GTK) ──────────────────────────────────────────────────
+def cli_info(path):
+    i = inspect(path)
+    for k in ("name", "kind", "arch", "bits", "gui", "dotnet", "signed", "installer", "company", "product",
+              "size", "downloaded", "origin", "sha256"):
+        print(f"{k:11} {i.get(k)}")
+    return 0 if i["kind"] in ("exe", "msi") else 1
+
+
+def cli_check():
+    print("wine       ", wine_version() or "не установлен")
+    print("winetricks ", shutil.which("winetricks") or "нет")
+    print("umu-run    ", shutil.which("umu-run") or "нет (Proton запускается напрямую)")
+    print("icoutils   ", "да" if shutil.which("wrestool") else "нет (ярлыки без значков программ)")
+    ok, text, names = vulkan_status()
+    print("vulkan     ", text, "· ICD:", ", ".join(names) or "—")
+    print("gpu        ", ", ".join(sorted(gpu_vendors())) or "—", "· нужно:", " ".join(vulkan_packages()) or "—")
+    for r in runners():
+        print("runner     ", r[0], "·", r[2], "·", r[3])
+    for a in all_apps():
+        print("app        ", a["id"], "·", a["name"], "·", a.get("runner"), "·", a.get("exe") or "—")
+    return 0
+
+
+def install_command():
+    pk = ["wine", "wine-mono", "wine-gecko", "winetricks", "icoutils", "vulkan-icd-loader"] + vulkan_packages()
+    return ("echo 'Установка Wine для программ Windows (около 1 ГБ). Потребуется пароль.'; echo; "
+            "sudo pacman -S --needed " + " ".join(pk) +
+            "; echo; echo 'Готово — окно можно закрыть.'; read -r _")
+
+
+# ── GTK ───────────────────────────────────────────────────────────
+def gui(argv):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib, Gio, Gdk, GdkPixbuf
+    for _p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
+               os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
+        if _p and os.path.isfile(os.path.join(_p, "lunaui.py")):
+            sys.path.insert(0, _p)
+            break
+    import lunaui
+
+    try:
+        colors = open(CFG + "/waybar/colors.css", "rb").read()
+    except OSError:
+        colors = b""
+    defaults = (b"@define-color surface #0F1417; @define-color surface_container #1B2023; "
+                b"@define-color on_surface #DFE3E7; @define-color primary #90DCFF; "
+                b"@define-color on_primary #003546; @define-color error #FFB4AB;")
+    CSS = defaults + colors + b"""
+    window.luna-compat { background: @surface; }
+    .lc-card { background: @surface_container; border-radius: 20px; padding: 16px 18px; }
+    .lc-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
+    .lc-ok { color: @primary; }
+    .lc-big { font-size: 18px; font-weight: 700; }
+    .lc-muted { opacity: 0.68; }
+    .lc-mono { font-family: monospace; font-size: 11px; }
+    .lc-row { border-radius: 14px; padding: 8px 10px; }
+    .lc-row:hover { background: alpha(@primary, 0.08); }
+    button.lc-primary { background: @primary; color: @on_primary; border-radius: 18px; padding: 6px 18px;
+                        background-image: none; border: none; box-shadow: none; font-weight: 700; }
+    button.lc-flat { border-radius: 18px; padding: 6px 14px; }
+    """
+    prov = Gtk.CssProvider()
+    try:
+        prov.load_from_data(CSS)
+    except GLib.Error as e:
+        print("css:", e, file=sys.stderr)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def label(text, cls=(), xalign=0, wrap=True, markup=False):
+        l = Gtk.Label(xalign=xalign)
+        (l.set_markup if markup else l.set_text)(text)
+        l.set_line_wrap(wrap)
+        for c in cls:
+            l.get_style_context().add_class(c)
+        return l
+
+    def button(text, cb, primary=False):
+        b = Gtk.Button(label=text)
+        b.get_style_context().add_class("lc-primary" if primary else "lc-flat")
+        b.connect("clicked", lambda *_: cb())
+        return b
+
+    def window(title, sub=None, w=560, h=-1, menu=None):
+        win = Gtk.Window(title=title)
+        win.get_style_context().add_class("luna-compat")
+        win.set_default_size(w, h)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        lunaui.titlebar(win, title, icon="wine", sub=sub, menu=menu)
+        return win
+
+    def in_terminal(cmd):
+        for t in (["kitty", "--title", "LUNA · установка"], ["foot", "-T", "LUNA"], ["alacritty", "-T", "LUNA"]):
+            if shutil.which(t[0]):
+                return subprocess.Popen(t + ["sh", "-c", cmd], start_new_session=True)
+        return None
+
+    def alert(parent, title, text, buttons=(("Закрыть", None),)):
+        d = Gtk.Dialog(transient_for=parent, modal=True)
+        d.get_style_context().add_class("luna-compat")
+        d.set_default_size(420, -1)
+        lunaui.titlebar(d, title, icon="dialog-information")
+        box = d.get_content_area()
+        box.set_border_width(18)
+        box.set_spacing(10)
+        box.pack_start(label(text), False, False, 0)
+        row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        res = {"v": None}
+        for i, (t, val) in enumerate(buttons):
+            row.pack_start(button(t, lambda v=val: (res.__setitem__("v", v), d.response(0)), primary=i == len(buttons) - 1),
+                           False, False, 0)
+        box.pack_start(row, False, False, 6)
+        d.show_all()
+        d.run()
+        d.destroy()
+        return res["v"]
+
+    # ── progress / run window ──
+    class Runner:
+        """Runs steps (argv lists or callables) with a progress bar and a live log; shows errors."""
+        def __init__(self, title, a, on_done=None, parent=None):
+            self.a, self.on_done, self.cancelled, self.proc = a, on_done, False, None
+            os.makedirs(LOGS, exist_ok=True)
+            self.log_path = os.path.join(LOGS, a["id"] + ".log")
+            self.logf = open(self.log_path, "a", encoding="utf-8", errors="replace")
+            self.win = window(title, a["name"], 560, 360)
+            if parent:
+                self.win.set_transient_for(parent)
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=18)
+            self.step = label("Подготовка…", ("lc-big",))
+            self.bar = Gtk.ProgressBar()
+            self.buf = Gtk.TextBuffer()
+            tv = Gtk.TextView(buffer=self.buf, editable=False, cursor_visible=False, monospace=True,
+                              wrap_mode=Gtk.WrapMode.CHAR)
+            tv.get_style_context().add_class("lc-mono")
+            sw = Gtk.ScrolledWindow(vexpand=True)
+            sw.add(tv)
+            self.tv = tv
+            self.btns = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+            self.cancel = button("Отмена", self.stop)
+            self.btns.pack_start(self.cancel, False, False, 0)
+            for w in (self.step, self.bar, sw, self.btns):
+                v.pack_start(w, w is sw, w is sw, 0)
+            self.win.add(v)
+            self.win.connect("delete-event", lambda *_: (self.stop(), False)[1])
+            self.win.show_all()
+            self.pulse = GLib.timeout_add(120, lambda: (self.bar.pulse(), True)[1])
+
+        def log(self, text):
+            self.logf.write(text)
+            self.logf.flush()
+            end = self.buf.get_end_iter()
+            self.buf.insert(end, text)
+            if self.buf.get_line_count() > 400:
+                self.buf.delete(self.buf.get_start_iter(), self.buf.get_iter_at_line(self.buf.get_line_count() - 400))
+            self.tv.scroll_to_iter(self.buf.get_end_iter(), 0, False, 0, 0)
+
+        def stop(self):
+            self.cancelled = True
+            if self.proc and self.proc.poll() is None:
+                try:
+                    os.killpg(self.proc.pid, 15)
+                except OSError:
+                    pass
+
+        def run(self, steps):
+            """steps: [(title, argv|callable, fraction, cwd)]"""
+            threading.Thread(target=self._worker, args=(steps,), daemon=True).start()
+
+        def _worker(self, steps):
+            ok, err = True, ""
+            for title, what, frac, cwd in steps:
+                if self.cancelled:
+                    ok, err = False, "Отменено"
+                    break
+                GLib.idle_add(self.step.set_text, title)
+                GLib.idle_add(self.log, f"\n── {title}\n")
+                try:
+                    if callable(what):
+                        what()
+                        rc = 0
+                    else:
+                        GLib.idle_add(self.log, "$ " + " ".join(shlex.quote(x) for x in what) + "\n")
+                        self.proc = subprocess.Popen(what, env=env_for(self.a), cwd=cwd or None,
+                                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                                     stdin=subprocess.DEVNULL, start_new_session=True)
+                        for line in iter(self.proc.stdout.readline, b""):
+                            GLib.idle_add(self.log, line.decode(errors="replace"))
+                        rc = self.proc.wait()
+                except Exception as e:  # noqa: BLE001 — shown to the user
+                    rc, err = -1, str(e)
+                    GLib.idle_add(self.log, f"ошибка: {e}\n")
+                if rc != 0 and not self.cancelled:
+                    ok, err = False, err or f"код выхода {rc}"
+                    break
+                if frac:
+                    GLib.idle_add(self.bar.set_fraction, frac)
+            GLib.idle_add(self._finish, ok, err)
+
+        def _finish(self, ok, err):
+            GLib.source_remove(self.pulse)
+            self.bar.set_fraction(1.0 if ok else self.bar.get_fraction())
+            self.logf.close()
+            self.btns.remove(self.cancel)
+            if ok:
+                self.step.set_text("Готово")
+            else:
+                self.step.set_text("Не получилось: " + err)
+                try:
+                    text = open(self.log_path, encoding="utf-8", errors="replace").read()[-20000:]
+                except OSError:
+                    text = ""
+                for h in explain(text):
+                    self.log("\n💡 " + h + "\n")
+                self.btns.pack_start(button("Открыть журнал", lambda: Gio.AppInfo.launch_default_for_uri(
+                    GLib.filename_to_uri(self.log_path), None)), False, False, 0)
+            self.btns.pack_start(button("Закрыть", self.win.destroy, primary=True), False, False, 0)
+            self.btns.show_all()
+            if self.on_done:
+                self.on_done(ok, self)
+            return False
+
+    def prepare_steps(a, fresh):
+        """Create/repair the prefix, isolate it, add DXVK/VKD3D through winetricks (Wine only)."""
+        r = find_runner(a["runner"])
+        steps = []
+        if fresh:
+            os.makedirs(prefix_dir(a), exist_ok=True)
+            if r and r[2] == "proton":
+                steps.append(("Создание среды Proton", command_for(a, "wineboot") + ["-u"], 0.35, None))
+            else:
+                steps.append(("Создание среды Windows (wineboot)", ["wineboot", "-u"], 0.35, None))
+            if a.get("isolate", True):
+                steps.append(("Изоляция от домашней папки", lambda: isolate_prefix(a), 0.4, None))
+            if r and r[2] == "wine" and shutil.which("winetricks"):
+                if a.get("dxvk") and vulkan_status()[0]:
+                    steps.append(("DXVK: DirectX 9/10/11 → Vulkan", ["winetricks", "-q", "--unattended", "dxvk"], 0.6, None))
+                if a.get("vkd3d") and vulkan_status()[0]:
+                    steps.append(("VKD3D-Proton: DirectX 12 → Vulkan", ["winetricks", "-q", "--unattended", "vkd3d"], 0.7, None))
+        return steps
+
+    def after_install(a, before, parent):
+        new = sorted(list_exes(a) - before)
+        if not new:
+            alert(parent, "Установка завершена", "Новых программ в среде не найдено. Ярлык можно сделать позже в «Приложения Windows».")
+            return
+        d = Gtk.Dialog(transient_for=parent, modal=True)
+        d.get_style_context().add_class("luna-compat")
+        d.set_default_size(460, -1)
+        lunaui.titlebar(d, "Создать ярлыки", icon="wine", sub=a["name"])
+        box = d.get_content_area()
+        box.set_border_width(18)
+        box.set_spacing(6)
+        box.pack_start(label("Какие программы добавить в меню «Пуск»?"), False, False, 4)
+        checks = []
+        for i, exe in enumerate(new[:12]):
+            nm = inspect(exe).get("product") or os.path.splitext(os.path.basename(exe))[0]
+            c = Gtk.CheckButton(label=f"{nm}  ·  {to_windows_path(a, exe)}", active=i == 0)
+            checks.append((c, exe, nm))
+            box.pack_start(c, False, False, 0)
+        desk = Gtk.CheckButton(label="Ещё и на рабочий стол", active=False)
+        box.pack_start(desk, False, False, 8)
+        row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        row.pack_start(button("Не нужно", lambda: d.response(1)), False, False, 0)
+        row.pack_start(button("Создать", lambda: d.response(0), primary=True), False, False, 0)
+        box.pack_start(row, False, False, 6)
+        d.show_all()
+        if d.run() == 0:
+            for c, exe, nm in checks:
+                if c.get_active():
+                    make_shortcut(a, exe, nm, desk.get_active())
+        d.destroy()
+
+    def start(a, target, parent=None, install=False, msi=False, fresh=False, on_done=None):
+        if not find_runner(a["runner"]):
+            need_wine(parent)
+            return
+        before = list_exes(a) if (install and not fresh) else set()
+        a["installing"] = install
+        save_app(a)
+        run = Runner(("Установка" if install else "Запуск") + " · " + a["name"], a, parent=parent,
+                     on_done=lambda ok, r: done(ok, r))
+        steps = prepare_steps(a, fresh)
+        steps.append(("Установка программы" if install else "Работает программа (окно закроется само)",
+                      command_for(a, target, msi), 1.0, os.path.dirname(target)))
+
+        def done(ok, r):
+            a.pop("installing", None)
+            save_app(a)
+            if install and ok:
+                after_install(a, before, r.win)
+            elif ok and not install:
+                r.win.destroy()
+            if on_done:
+                on_done(ok)
+        run.run(steps)
+
+    def need_wine(parent):
+        if alert(parent, "Нужен Wine",
+                 "Чтобы запускать программы Windows, нужен Wine (около 1 ГБ: wine, wine-mono, wine-gecko, winetricks"
+                 + (", драйвер Vulkan" if vulkan_packages() else "") + ").\n\n"
+                 "Установка пройдёт в окне терминала, пароль вводите вы. Основная система не меняется.",
+                 (("Отмена", None), ("Установить в терминале", "go"))) == "go":
+            in_terminal(install_command())
+
+    # ── the confirmation dialog for a file ──
+    def confirm_open(path):
+        info = inspect(path)
+        if info["kind"] not in ("exe", "msi"):
+            alert(None, "Не программа Windows", f"«{info['name']}» не похоже на программу Windows (.exe/.msi).")
+            return 1
+        if info["kind"] == "exe" and info["arch"] in ("ARM64", "ARM", "Itanium"):
+            alert(None, "Неподдерживаемая программа", f"«{info['name']}» собрана для {info['arch']}. Wine на x86 её не запустит.")
+            return 1
+        known = [a for a in all_apps() if a.get("source_sha256") == info["sha256"]]
+        install = info["kind"] == "msi" or bool(info["installer"])
+        d = Gtk.Dialog(modal=True)
+        d.get_style_context().add_class("luna-compat")
+        d.set_default_size(500, -1)
+        lunaui.titlebar(d, "Программа Windows", icon="wine")
+        box = d.get_content_area()
+        box.set_border_width(18)
+        box.set_spacing(8)
+        title = info["product"] or info["name"]
+        box.pack_start(label(GLib.markup_escape_text(title), ("lc-big",), markup=True), False, False, 0)
+        facts = [info["name"], f"{info['size'] / 1048576:.1f} МБ"]
+        if info["kind"] == "exe":
+            facts.append(f"{info['bits']}-бит ({info['arch']})")
+        if info["installer"]:
+            facts.append("установщик: " + info["installer"])
+        if info["dotnet"]:
+            facts.append(".NET")
+        box.pack_start(label(" · ".join(facts), ("lc-muted",)), False, False, 0)
+        box.pack_start(label("Издатель: " + (info["company"] or "не указан") +
+                             ("  ·  есть цифровая подпись (не проверяется)" if info["signed"] else "  ·  без цифровой подписи"),
+                             ("lc-muted",)), False, False, 0)
+        if info["downloaded"]:
+            w = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            w.get_style_context().add_class("lc-warn")
+            w.pack_start(label("⚠ Файл скачан из интернета" + (":\n" + info["origin"] if info["origin"] else ".")), False, False, 0)
+            w.pack_start(label("Запускайте только программы из источников, которым доверяете. "
+                               "Программа будет работать в отдельной среде без доступа к вашей домашней папке.",
+                               ("lc-muted",)), False, False, 0)
+            box.pack_start(w, False, False, 6)
+        ok_v, vtext, _ = vulkan_status()
+        if not ok_v:
+            box.pack_start(label("ℹ " + vtext, ("lc-muted",)), False, False, 0)
+        # options
+        grid = Gtk.Grid(column_spacing=12, row_spacing=6, margin_top=6)
+        rs = runners()
+        combo = Gtk.ComboBoxText()
+        for r in rs:
+            combo.append(r[0], r[1])
+        if rs:
+            combo.set_active_id((known[0]["runner"] if known else rs[0][0]))
+        iso = Gtk.Switch(active=True, halign=Gtk.Align.START)
+        grid.attach(label("Среда запуска"), 0, 0, 1, 1)
+        grid.attach(combo if rs else label("Wine не установлен", ("lc-muted",)), 1, 0, 1, 1)
+        grid.attach(label("Изолировать от домашней папки"), 0, 1, 1, 1)
+        grid.attach(iso, 1, 1, 1, 1)
+        short = Gtk.CheckButton(label="Создать ярлык в меню «Пуск»", active=False)
+        if not install:
+            grid.attach(short, 0, 2, 2, 1)
+        if known:
+            box.pack_start(label(f"Эта программа уже есть: «{known[0]['name']}» — запустится в её среде.", ("lc-muted",)), False, False, 0)
+        else:
+            box.pack_start(grid, False, False, 0)
+        row = Gtk.Box(spacing=8, halign=Gtk.Align.END, margin_top=8)
+        row.pack_start(button("Отмена", lambda: d.response(1)), False, False, 0)
+        go = button("Установить" if install else "Запустить", lambda: d.response(0), primary=True)
+        row.pack_start(go, False, False, 0)
+        box.pack_start(row, False, False, 0)
+        d.connect("delete-event", lambda *_: (d.response(1), True)[1])
+        d.show_all()
+        go.grab_focus() if not info["downloaded"] else None
+        res = d.run()
+        runner_id = combo.get_active_id() if rs else None
+        isolate = iso.get_active()
+        mk_short = short.get_active()
+        d.destroy()
+        if res != 0:
+            return 1
+        if not rs:
+            need_wine(None)
+            return 1
+        loop = GLib.MainLoop()
+        if known:
+            a, fresh = known[0], False
+        else:
+            a = new_app(info)
+            a.update(runner=runner_id, isolate=isolate, source=path, source_sha256=info["sha256"], bits=info["bits"] or 64)
+            if not install:
+                a["exe"] = path
+            fresh = True
+            save_app(a)
+
+        def finished(ok):
+            if ok and mk_short and not install:
+                make_shortcut(a, path, a["name"])
+            if not Gtk.Window.list_toplevels() or all(not w.get_visible() for w in Gtk.Window.list_toplevels()):
+                loop.quit()
+        start(a, path, install=install, msi=info["kind"] == "msi", fresh=fresh, on_done=finished)
+        GLib.timeout_add(1000, lambda: (loop.quit() if all(not w.get_visible() for w in Gtk.Window.list_toplevels()) else None) or True)
+        loop.run()
+        return 0
+
+    def launch(aid, exe=None):
+        a = load_app(aid)
+        if not a:
+            print("нет такой программы:", aid, file=sys.stderr)
+            return 1
+        exe = exe or a.get("exe")
+        if not exe or not os.path.isfile(exe):
+            alert(None, "Файл не найден", f"Программа «{a['name']}» не найдена:\n{exe}")
+            return 1
+        allowed = set(a.get("exes", [])) | {a.get("exe")}
+        if exe not in allowed and not os.path.realpath(exe).startswith(os.path.realpath(prefix_dir(a)) + os.sep):
+            # a shortcut must not be able to run arbitrary files outside the program's own prefix
+            return confirm_open(exe)
+        os.makedirs(LOGS, exist_ok=True)
+        try:
+            cmd = command_for(a, exe)
+        except RuntimeError:
+            need_wine(None)
+            return 1
+        with open(os.path.join(LOGS, aid + ".log"), "a") as lf:
+            lf.write(f"\n── запуск {time.ctime()}: {exe}\n")
+            p = subprocess.Popen(cmd, env=env_for(a), cwd=os.path.dirname(exe), stdout=lf, stderr=lf,
+                                 stdin=subprocess.DEVNULL, start_new_session=True)
+        t0 = time.time()
+        rc = p.wait()
+        if rc != 0 and time.time() - t0 < 20:
+            text = open(os.path.join(LOGS, aid + ".log"), encoding="utf-8", errors="replace").read()[-20000:]
+            hints = explain(text)
+            alert(None, "Программа завершилась с ошибкой",
+                  f"«{a['name']}» закрылась с кодом {rc}.\n\n" + ("\n".join("💡 " + h for h in hints) or
+                  "Подробности — в журнале:\n" + os.path.join(LOGS, aid + ".log")))
+        return rc
+
+    # ── the manager window ──
+    class Manager:
+        def __init__(self):
+            self.win = window("Приложения Windows", "Wine · Proton", 720, 620,
+                              menu=[("Обновить", self.refresh), ("Папка программ", lambda: Gio.AppInfo.launch_default_for_uri(
+                                  GLib.filename_to_uri(BASE if os.path.isdir(BASE) else HOME), None)),
+                                    None, ("Ограничения совместимости", self.limits), None, ("Закрыть", Gtk.main_quit)])
+            self.win.connect("destroy", Gtk.main_quit)
+            sw = Gtk.ScrolledWindow()
+            self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
+            sw.add(self.box)
+            self.win.add(sw)
+            self.refresh()
+            self.win.show_all()
+
+        def card(self, title):
+            c = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            c.get_style_context().add_class("lc-card")
+            c.pack_start(label(title, ("lc-big",)), False, False, 0)
+            self.box.pack_start(c, False, False, 0)
+            return c
+
+        def refresh(self):
+            for ch in self.box.get_children():
+                self.box.remove(ch)
+            # status
+            c = self.card("Совместимость")
+            wv = wine_version()
+            ok_v, vtext, _ = vulkan_status()
+            c.pack_start(label(("✓ " + wv) if wv else "✗ Wine не установлен", ("lc-ok",) if wv else ()), False, False, 0)
+            c.pack_start(label(("✓ " if ok_v else "⚠ ") + vtext, ("lc-ok",) if ok_v else ()), False, False, 0)
+            c.pack_start(label(("✓ Winetricks" if shutil.which("winetricks") else "✗ Winetricks не установлен") + " · " +
+                               ("значки программ: да" if shutil.which("wrestool") else "значки программ: нет (icoutils)"),
+                               ("lc-muted",)), False, False, 0)
+            if not wv or not shutil.which("winetricks") or (not ok_v and vulkan_packages()):
+                row = Gtk.Box(spacing=8)
+                row.pack_start(button("Установить Wine и драйверы…", lambda: need_wine(self.win), True), False, False, 0)
+                c.pack_start(row, False, False, 4)
+            # runners
+            c = self.card("Среды запуска")
+            rs = runners()
+            for r in rs:
+                c.pack_start(label(("🍷 " if r[2] == "wine" else "🎮 ") + r[1] + "   " + r[3], ("lc-muted",)), False, False, 0)
+            if not rs:
+                c.pack_start(label("Пока нет ни одной.", ("lc-muted",)), False, False, 0)
+            row = Gtk.Box(spacing=8)
+            row.pack_start(button("Скачать GE-Proton…", self.get_proton), False, False, 0)
+            row.pack_start(button("Открыть программу Windows…", self.pick_file), False, False, 0)
+            c.pack_start(row, False, False, 4)
+            # apps
+            c = self.card("Программы")
+            apps = all_apps()
+            if not apps:
+                c.pack_start(label("Здесь появятся программы, которые вы установите или запустите. "
+                                   "Откройте .exe или .msi двойным щелчком в «Файлах».", ("lc-muted",)), False, False, 0)
+            for a in apps:
+                c.pack_start(self.app_row(a), False, False, 0)
+            self.box.show_all()
+
+        def app_row(self, a):
+            row = Gtk.Box(spacing=10)
+            row.get_style_context().add_class("lc-row")
+            icon = next((os.path.join(ICONS, f) for f in sorted(os.listdir(ICONS)) if f.startswith(a["id"] + "-")), None) \
+                if os.path.isdir(ICONS) else None
+            img = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(icon, 32, 32)) if icon else \
+                Gtk.Image.new_from_icon_name("application-x-ms-dos-executable", Gtk.IconSize.DND)
+            row.pack_start(img, False, False, 0)
+            t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            t.pack_start(label(a["name"], ("lc-title",)), False, False, 0)
+            r = find_runner(a.get("runner"))
+            t.pack_start(label(f"{r[1] if r else a.get('runner')} · {a.get('bits', 64)}-бит"
+                               + (" · изолирована" if a.get("isolate", True) else "")
+                               + (" · DXVK" if a.get("dxvk") else ""), ("lc-muted",)), False, False, 0)
+            row.pack_start(t, True, True, 0)
+            if a.get("exe"):
+                row.pack_start(button("Запустить", lambda: threading.Thread(
+                    target=lambda: subprocess.Popen([sys.argv[0], "launch", a["id"]], start_new_session=True),
+                    daemon=True).start(), True), False, False, 0)
+            row.pack_start(button("Настройки", lambda: self.app_settings(a)), False, False, 0)
+            return row
+
+        def app_settings(self, a):
+            d = Gtk.Dialog(transient_for=self.win, modal=True)
+            d.get_style_context().add_class("luna-compat")
+            d.set_default_size(480, -1)
+            lunaui.titlebar(d, "Настройки программы", icon="wine", sub=a["name"])
+            box = d.get_content_area()
+            box.set_border_width(18)
+            box.set_spacing(8)
+            g = Gtk.Grid(column_spacing=14, row_spacing=10)
+            combo = Gtk.ComboBoxText()
+            for r in runners():
+                combo.append(r[0], r[1])
+            combo.set_active_id(a.get("runner"))
+            sw_dxvk = Gtk.Switch(active=a.get("dxvk", False), halign=Gtk.Align.START)
+            sw_vk = Gtk.Switch(active=a.get("vkd3d", False), halign=Gtk.Align.START)
+            sw_iso = Gtk.Switch(active=a.get("isolate", True), halign=Gtk.Align.START)
+            for i, (t, w) in enumerate((("Среда запуска", combo), ("DXVK (DirectX 9–11 → Vulkan)", sw_dxvk),
+                                        ("VKD3D-Proton (DirectX 12)", sw_vk), ("Изоляция от домашней папки", sw_iso))):
+                g.attach(label(t), 0, i, 1, 1)
+                g.attach(w, 1, i, 1, 1)
+            box.pack_start(g, False, False, 0)
+            box.pack_start(label("Папка C: " + drive_c(a), ("lc-muted",)), False, False, 0)
+            tools = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3)
+            wine_env = env_for(a)
+
+            def tool(argv):
+                try:
+                    subprocess.Popen(argv, env=wine_env, start_new_session=True)
+                except OSError as e:
+                    alert(d, "Не запустилось", str(e))
+            tools.add(button("Настройки Wine", lambda: tool(command_for(a, "winecfg"))))
+            if shutil.which("winetricks") and (find_runner(a.get("runner", "")) or ("", "", ""))[2] == "wine":
+                tools.add(button("Winetricks", lambda: tool(["winetricks", "--gui"])))
+            tools.add(button("Открыть диск C:", lambda: Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(drive_c(a)), None)))
+            tools.add(button("Ярлык…", lambda: self.shortcut_for(a, d)))
+            tools.add(button("Журнал", lambda: Gio.AppInfo.launch_default_for_uri(
+                GLib.filename_to_uri(os.path.join(LOGS, a["id"] + ".log")), None)
+                if os.path.isfile(os.path.join(LOGS, a["id"] + ".log")) else alert(d, "Журнал", "Журнала ещё нет.")))
+            box.pack_start(tools, False, False, 4)
+            row = Gtk.Box(spacing=8, margin_top=6)
+            row.pack_start(button("Удалить программу…", lambda: d.response(2)), False, False, 0)
+            row.pack_end(button("Сохранить", lambda: d.response(0), True), False, False, 0)
+            row.pack_end(button("Отмена", lambda: d.response(1)), False, False, 0)
+            box.pack_start(row, False, False, 0)
+            d.show_all()
+            res = d.run()
+            if res == 0:
+                old_dxvk, old_vk = a.get("dxvk"), a.get("vkd3d")
+                a.update(runner=combo.get_active_id() or a.get("runner"), dxvk=sw_dxvk.get_active(),
+                         vkd3d=sw_vk.get_active(), isolate=sw_iso.get_active())
+                save_app(a)
+                if a["isolate"]:
+                    isolate_prefix(a)
+                r = find_runner(a["runner"])
+                verbs = []
+                if r and r[2] == "wine" and shutil.which("winetricks"):
+                    if a["dxvk"] != old_dxvk:
+                        verbs.append(("DXVK", ["winetricks", "-q", "--unattended", "dxvk" if a["dxvk"] else "renderer=gl"]))
+                    if a["vkd3d"] and not old_vk:
+                        verbs.append(("VKD3D-Proton", ["winetricks", "-q", "--unattended", "vkd3d"]))
+                if verbs:
+                    Runner("Настройка · " + a["name"], a, parent=self.win).run([(t, v, 1.0, None) for t, v in verbs])
+            elif res == 2:
+                d.destroy()
+                self.remove(a)
+                return
+            d.destroy()
+            self.refresh()
+
+        def shortcut_for(self, a, parent):
+            exes = sorted(list_exes(a) | set(a.get("exes", [])))
+            if not exes:
+                alert(parent, "Ярлык", "В среде этой программы не найдено .exe файлов.")
+                return
+            dlg = Gtk.Dialog(transient_for=parent, modal=True)
+            dlg.get_style_context().add_class("luna-compat")
+            lunaui.titlebar(dlg, "Ярлык", icon="wine", sub=a["name"])
+            box = dlg.get_content_area()
+            box.set_border_width(18)
+            box.set_spacing(8)
+            cb = Gtk.ComboBoxText()
+            for e in exes[:40]:
+                cb.append(e, to_windows_path(a, e))
+            cb.set_active(0)
+            desk = Gtk.CheckButton(label="Ещё и на рабочий стол")
+            box.pack_start(cb, False, False, 0)
+            box.pack_start(desk, False, False, 0)
+            row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+            row.pack_start(button("Отмена", lambda: dlg.response(1)), False, False, 0)
+            row.pack_start(button("Создать", lambda: dlg.response(0), True), False, False, 0)
+            box.pack_start(row, False, False, 0)
+            dlg.show_all()
+            if dlg.run() == 0:
+                exe = cb.get_active_id()
+                make_shortcut(a, exe, inspect(exe).get("product") or os.path.splitext(os.path.basename(exe))[0],
+                              desk.get_active())
+            dlg.destroy()
+
+        def remove(self, a):
+            if alert(self.win, "Удалить программу?",
+                     f"«{a['name']}», её среда Windows (все её файлы и настройки) и ярлыки будут перемещены в корзину.",
+                     (("Отмена", None), ("Удалить", "go"))) != "go":
+                return
+            for p in a.get("shortcuts", []) + [prefix_dir(a), os.path.join(APPS, a["id"] + ".json"),
+                                                 os.path.join(LOGS, a["id"] + ".log")]:
+                if os.path.lexists(p):
+                    try:
+                        Gio.File.new_for_path(p).trash(None)
+                    except GLib.Error:
+                        if os.path.isdir(p) and not os.path.islink(p):
+                            shutil.rmtree(p, ignore_errors=True)
+                        else:
+                            os.unlink(p)
+            for f in os.listdir(ICONS) if os.path.isdir(ICONS) else []:
+                if f.startswith(a["id"] + "-"):
+                    os.unlink(os.path.join(ICONS, f))
+            self.refresh()
+
+        def pick_file(self):
+            fc = Gtk.FileChooserNative(title="Программа Windows", transient_for=self.win, action=Gtk.FileChooserAction.OPEN)
+            flt = Gtk.FileFilter()
+            flt.set_name("Программы Windows (.exe, .msi)")
+            for p in ("*.exe", "*.EXE", "*.msi", "*.MSI"):
+                flt.add_pattern(p)
+            fc.add_filter(flt)
+            if fc.run() == Gtk.ResponseType.ACCEPT:
+                subprocess.Popen([sys.argv[0], "open", fc.get_filename()], start_new_session=True)
+            fc.destroy()
+
+        def limits(self):
+            for p in ("/usr/share/doc/luna/windows.md",):
+                if os.path.isfile(p):
+                    Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(p), None)
+                    return
+            alert(self.win, "Ограничения", "Античиты ядра, драйверы, DRM и UWP/MSIX в Wine не работают.")
+
+        def get_proton(self):
+            if alert(self.win, "Скачать GE-Proton?",
+                     "Будет скачан последний выпуск GE-Proton с GitHub (около 450 МБ, в распакованном виде ~1,2 ГБ) "
+                     "в " + RUNNERS + ".\nАрхив проверяется по контрольной сумме sha512 из того же выпуска.",
+                     (("Отмена", None), ("Скачать", "go"))) != "go":
+                return
+            a = dict(id="ge-proton", name="GE-Proton", runner="wine")
+            run = Runner("Загрузка GE-Proton", a, parent=self.win, on_done=lambda ok, r: self.refresh())
+            run.run([("Скачивание и проверка", lambda: download_ge(run), 1.0, None)])
+
+    def download_ge(run):
+        import tarfile
+        import urllib.request
+        req = urllib.request.Request(GE_API, headers={"User-Agent": "luna-compat", "Accept": "application/vnd.github+json"})
+        rel = json.load(urllib.request.urlopen(req, timeout=30))
+        tar = next(x for x in rel["assets"] if x["name"].endswith(".tar.gz"))
+        sumf = next(x for x in rel["assets"] if x["name"].endswith(".sha512sum"))
+        os.makedirs(RUNNERS, exist_ok=True)
+        dest = os.path.join(RUNNERS, tar["name"] + ".part")
+        want = urllib.request.urlopen(sumf["browser_download_url"], timeout=30).read().decode().split()[0]
+        h = hashlib.sha512()
+        with urllib.request.urlopen(tar["browser_download_url"], timeout=60) as r, open(dest, "wb") as f:
+            total, got = int(r.headers.get("Content-Length") or tar.get("size") or 0), 0
+            while chunk := r.read(1 << 20):
+                if run.cancelled:
+                    raise RuntimeError("отменено")
+                f.write(chunk)
+                h.update(chunk)
+                got += len(chunk)
+                if total:
+                    GLib.idle_add(run.bar.set_fraction, got / total * 0.9)
+                    GLib.idle_add(run.step.set_text, f"Скачано {got >> 20} из {total >> 20} МБ")
+        if h.hexdigest() != want:
+            os.unlink(dest)
+            raise RuntimeError("контрольная сумма не совпала — архив удалён")
+        GLib.idle_add(run.step.set_text, "Распаковка…")
+        with tarfile.open(dest) as t:
+            t.extractall(RUNNERS, filter="data")
+        os.unlink(dest)
+        GLib.idle_add(run.log, f"{tar['name']}: sha512 ok, распакован в {RUNNERS}\n")
+
+    # dispatch
+    if len(argv) >= 2 and argv[0] == "open":
+        return confirm_open(os.path.abspath(argv[1]))
+    if len(argv) >= 2 and argv[0] == "launch":
+        exe = argv[argv.index("--exe") + 1] if "--exe" in argv else None
+        return launch(argv[1], exe)
+    Manager()
+    Gtk.main()
+    return 0
+
+
+def main(argv):
+    if argv[:1] == ["info"] and len(argv) == 2:
+        return cli_info(argv[1])
+    if argv[:1] == ["check"]:
+        return cli_check()
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__)
+        return 0
+    if argv[:1] == ["open"] and len(argv) == 2 and argv[1].startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        argv[1] = unquote(urlparse(argv[1]).path)
+    return gui(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

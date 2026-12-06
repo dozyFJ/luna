@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Open with Windows Apps
+Name[ru]=Открыть как программу Windows
+GenericName=Windows compatibility
+GenericName[ru]=Запуск программ Windows
+Comment=Run Windows programs with Wine or Proton, each in its own isolated prefix
+Comment[ru]=Программы Windows через Wine или Proton, каждая в своей изолированной среде
+Exec=luna-compat open %f
+Icon=wine
+Terminal=false
+Categories=System;Emulator;
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/x-msi;application/x-ms-installer;application/vnd.microsoft.portable-executable;application/x-dosexec;
+Keywords=windows;wine;proton;exe;msi;dxvk;игры;программы;
+NoDisplay=true
+

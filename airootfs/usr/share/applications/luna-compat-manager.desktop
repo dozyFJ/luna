@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Windows Apps
+Name[ru]=Приложения Windows
+Comment=Installed Windows programs, Wine/Proton versions, Vulkan check
+Comment[ru]=Установленные программы Windows, версии Wine/Proton, проверка Vulkan
+Exec=luna-compat
+Icon=wine
+Terminal=false
+Categories=System;Settings;
+Keywords=windows;wine;proton;bottles;exe;
