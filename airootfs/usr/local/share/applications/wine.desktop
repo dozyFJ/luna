@@ -1,0 +1,8 @@
+[Desktop Entry]
+# LUNA: hides Wine's own loader from menus and "Open with" — .exe/.msi always go
+# through luna-compat, which shows what the file is and asks before running it.
+Type=Application
+Name=Wine Windows Program Loader
+Exec=luna-compat open %f
+NoDisplay=true
+Hidden=true

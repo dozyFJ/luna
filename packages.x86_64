@@ -44,6 +44,7 @@ hyprland
 hyprlock
 hyprpolkitagent
 hyprsunset
+icoutils
 intel-ucode
 iw
 iwd
@@ -89,6 +90,7 @@ power-profiles-daemon
 pv
 python-cairo
 python-gobject
+python-pyclip
 qt5-wayland
 qt6-wayland
 reflector
@@ -110,8 +112,17 @@ udisks2
 usbmuxd
 usbutils
 vim
+vulkan-icd-loader
+vulkan-intel
+vulkan-radeon
 vulkan-swrast
+vulkan-tools
 waybar
+waydroid
+wine
+wine-gecko
+wine-mono
+winetricks
 wireless-regdb
 wireplumber
 wl-clipboard

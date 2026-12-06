@@ -194,8 +194,8 @@ def setup_command(gapps=True):
         "echo; echo 'Видеокарта без поддержки Mesa (NVIDIA или виртуальная машина): включаю программную отрисовку.'; "
         "sudo sh -c \"grep -q '^ro.hardware.gralloc' /var/lib/waydroid/waydroid_base.prop || "
         "printf 'ro.hardware.gralloc=default\\nro.hardware.egl=swiftshader\\n' >> /var/lib/waydroid/waydroid_base.prop\"; ")
-    return ("echo 'Установка Android (Waydroid). Потребуется пароль.'; echo; "
-            "sudo pacman -S --needed waydroid python-pyclip && "
+    pkg = "" if shutil.which("waydroid") else "sudo pacman -S --needed waydroid python-pyclip && "
+    return ("echo 'Установка Android (Waydroid). Потребуется пароль.'; echo; " + pkg +
             "echo && echo 'Загрузка образа Android (около 1 ГБ" + (", с Google Play" if gapps else "") + ")…' && "
             "sudo waydroid init -f -s " + ("GAPPS" if gapps else "VANILLA") + " && " + soft +
             "sudo systemctl enable --now waydroid-container && "
@@ -203,11 +203,16 @@ def setup_command(gapps=True):
 
 
 def gsf_id_command():
-    return ("echo 'ID устройства для Google Play (нужен пароль):'; echo; "
-            "sudo waydroid shell -- sh -c \"sqlite3 /data/data/com.google.android.gsf/databases/gservices.db "
-            "\\\"select value from main where name='android_id';\\\"\"; echo; "
-            "echo 'Скопируйте число и вставьте его на странице " + UNCERTIFIED + "'; "
-            "echo 'Через 5–10 минут перезапустите Android — Play Store заработает.'; read -r _")
+    """Read the Google Services Framework ID, put it on the clipboard and open Google's page.
+    The sign-in and the "Register" click on that page stay with the user."""
+    return ("echo 'Google Play: регистрация этого Android (нужен пароль).'; echo; "
+            "id=$(sudo waydroid shell -- sh -c \"sqlite3 /data/data/com.google.android.gsf/databases/gservices.db "
+            "\\\"select value from main where name='android_id';\\\"\" | tr -dc 0-9); "
+            "if [ -z \"$id\" ]; then echo 'ID ещё нет: запустите Android, откройте Play Store один раз и повторите.'; "
+            "else echo \"ID устройства: $id\"; printf %s \"$id\" | wl-copy 2>/dev/null && echo '(скопирован в буфер обмена)'; "
+            "xdg-open '" + UNCERTIFIED + "' >/dev/null 2>&1 & "
+            "echo; echo 'На открывшейся странице войдите в аккаунт Google, вставьте ID (Ctrl+V) и нажмите «Зарегистрировать».'; "
+            "echo 'Через 5–10 минут перезапустите Android — Play Store и сервисы Google заработают.'; fi; read -r _")
 
 
 def cli_info(path):
@@ -247,7 +252,7 @@ def gui(argv):
         colors = b""
     css = (b"@define-color surface #0F1417; @define-color surface_container #1B2023; @define-color primary #90DCFF;"
            b"@define-color on_primary #003546; @define-color error #FFB4AB;" + colors + b"""
-    window.luna-android { background: @surface; }
+    window.luna-android, dialog.luna-android { background: @surface; }
     .la-card { background: @surface_container; border-radius: 20px; padding: 16px 18px; }
     .la-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
     .la-big { font-size: 18px; font-weight: 700; }
@@ -408,7 +413,8 @@ def gui(argv):
             ok(s["hw"], "Ускорение GPU (Mesa)", "Программная отрисовка (NVIDIA или виртуальная машина) — медленнее")
             row = Gtk.Box(spacing=8)
             if not s["installed"] or not s["initialized"]:
-                row.pack_start(button("Установить с Google Play…", lambda: in_terminal(setup_command(True)), True), False, False, 0)
+                row.pack_start(button(("Скачать Android с Google Play…" if s["installed"] else "Установить с Google Play…"),
+                                      lambda: in_terminal(setup_command(True)), True), False, False, 0)
                 row.pack_start(button("Без Google…", lambda: in_terminal(setup_command(False))), False, False, 0)
             elif not s["session"]:
                 row.pack_start(button("Запустить Android", lambda: (start_session(), GLib.timeout_add_seconds(10, lambda: (self.refresh(), False)[1])), True), False, False, 0)
@@ -419,10 +425,10 @@ def gui(argv):
             if s["gapps"]:
                 c = self.card("Google Play")
                 c.pack_start(label("Google не пускает в Play Store «несертифицированные» устройства. Один раз "
-                                   "зарегистрируйте ID этого Android на странице Google (вход в аккаунт — ваш)."), False, False, 0)
+                                   "зарегистрируйте этот Android: LUNA скопирует его ID и откроет страницу Google, "
+                                   "вам останется войти, вставить ID и нажать «Зарегистрировать»."), False, False, 0)
                 row = Gtk.Box(spacing=8)
-                row.pack_start(button("Показать ID устройства", lambda: in_terminal(gsf_id_command())), False, False, 0)
-                row.pack_start(button("Открыть страницу регистрации", lambda: subprocess.Popen(["xdg-open", UNCERTIFIED], start_new_session=True)), False, False, 0)
+                row.pack_start(button("Зарегистрировать Play Store…", lambda: in_terminal(gsf_id_command()), True), False, False, 0)
                 c.pack_start(row, False, False, 4)
             c = self.card("Приложения")
             if not s["session"]:

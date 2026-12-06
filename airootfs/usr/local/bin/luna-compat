@@ -464,7 +464,7 @@ def gui(argv):
                 b"@define-color on_surface #DFE3E7; @define-color primary #90DCFF; "
                 b"@define-color on_primary #003546; @define-color error #FFB4AB;")
     CSS = defaults + colors + b"""
-    window.luna-compat { background: @surface; }
+    window.luna-compat, dialog.luna-compat { background: @surface; }
     .lc-card { background: @surface_container; border-radius: 20px; padding: 16px 18px; }
     .lc-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
     .lc-ok { color: @primary; }
