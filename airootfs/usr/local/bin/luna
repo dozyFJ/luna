@@ -417,7 +417,12 @@ close_app() {  # right/middle click on a pin: close every window of that app
 # $SLOTD/N (icon path + tooltip) and $SLOTD/N.item (class|cmd) up to date.
 SLOTD="${XDG_RUNTIME_DIR:-/tmp}/luna-slots"
 
-slot_count() { local n=${APP_SLOTS:-8}; [[ $n =~ ^[0-9]+$ ]] && (( n >= 3 && n <= 12 )) || n=8; echo "$n"; }
+slot_count() {  # read live from luna.conf, so a change applies without logging out
+    local n
+    n=$(sed -n 's/^APP_SLOTS=//p' "$CONF" 2>/dev/null | tail -n1); n=${n//[\"\' ]/}
+    [[ $n =~ ^[0-9]+$ ]] && (( n >= 3 && n <= 12 )) || n=8
+    echo "$n"
+}
 
 app_icon_name() {  # window class -> icon name from its .desktop file
     local c=$1 f lc=${1,,}

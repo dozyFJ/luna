@@ -170,8 +170,8 @@ hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notificatio
 -- notification island drops in from the top edge
 hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide top" })
 hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start|desks)$" }, blur = true })
--- shade (top) and desktops slider (right) slide on their own: just fade the backdrop
-hl.layer_rule({ name = "luna-slide-panels",  match = { namespace = "^luna-(cc|desks)$" }, animation = "fade" })
+-- left panel and desktops slider (right) slide on their own: just fade the backdrop
+hl.layer_rule({ name = "luna-slide-panels",  match = { namespace = "^luna-(sidebar|cc|desks)$" }, animation = "fade" })
 
 hl.window_rule({
     name  = "suppress-maximize-events",

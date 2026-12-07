@@ -172,7 +172,7 @@ window { background-color: transparent; }
 #backdrop-cc { background-color: alpha(black, 0.16); }
 .card.shade { border-top: none; border-radius: 0 0 30px 30px; padding-top: 16px; }
 .card.qs { padding: 0; }
-.qsbody { padding: 20px 20px 14px 20px; }
+.qsbody { padding: 4px 2px 14px 2px; }
 .qspill { background-color: alpha(@on_surface, 0.09); border: 1px solid alpha(@on_surface, 0.07); border-radius: 14px; min-height: 50px; }
 .qspill button { border-radius: 14px; min-height: 50px; padding: 0; }
 .qspill.split .qsmain { border-radius: 14px 0 0 14px; }
@@ -184,7 +184,7 @@ window { background-color: transparent; }
 .qspill.on button:hover { background-color: alpha(@on_primary, 0.12); }
 .qslabel { font-size: 12px; }
 .qspower { background-color: @glass_soft; border-radius: 14px; padding: 10px 6px; }
-.qsfoot { background-color: alpha(black, 0.16); border-radius: 0 0 30px 30px; padding: 8px 14px 10px 14px;
+.qsfoot { background-color: alpha(black, 0.16); border-radius: 18px; padding: 6px 10px 6px 14px;
           border-top: 1px solid alpha(@on_surface, 0.08); }
 .shadetime { font-size: 30px; font-weight: 300; }
 .card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
@@ -236,6 +236,15 @@ entry:focus { box-shadow: inset 0 0 0 2px @primary; }
 .notif { background-color: @glass_soft; border-radius: 18px; padding: 10px 12px; }
 .notif .app { font-size: 11px; color: @primary; font-weight: 600; }
 .notif .sum { font-weight: 600; }
+.tabs { background-color: @glass_soft; border-radius: 22px; padding: 4px; }
+.tabs button { border-radius: 18px; padding: 8px 4px; }
+.tabs button label { font-size: 12px; font-weight: 600; color: @on_surface_variant; }
+.tabs button.on { background-color: @secondary_container; }
+.tabs button.on label { color: @on_secondary_container; }
+.tabs button label.badge { color: @on_primary; }
+.badge { background-color: @primary; color: @on_primary; border-radius: 99px; min-width: 18px;
+         font-size: 10px; font-weight: 700; padding: 0 5px; }
+.hubhead { padding: 2px 4px 0 4px; }
 #backdrop-start { background-color: alpha(black, 0.10); }
 .startcard { padding: 22px 22px 14px 22px; }
 entry.bigsearch { min-height: 46px; border-radius: 23px; font-size: 14px; }
@@ -434,16 +443,33 @@ undershoot, overshoot { background: none; }
         def after_show(self):
             pass
 
-    # ── left sidebar: clock, calendar, events, notifications ──
-    class Sidebar(Panel):
-        def __init__(self):
-            super().__init__("sidebar", Gtk.Align.START, Gtk.Align.FILL, 380)
+    class Page:
+        """Content for one tab of the left panel (Hub); `host` is that panel."""
+        def __init__(self, host):
+            self.host = host
+            self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        def get_visible(self):
+            return self.host.get_visible()
+
+        def close_panel(self):
+            self.host.close_panel()
+
+        def after_show(self):
+            pass
+
+    # ── calendar + events and the notification list (two tabs of the left panel) ──
+    class Sidebar(Page):
+        def __init__(self, host):
+            super().__init__(host)
+            self.cal_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            self.nf_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
             self.view = datetime.date.today().replace(day=1)
             self.sel = datetime.date.today()
             self.time_l = L("", ("time",)); self.date_l = L("", ("muted",))
             head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             head.pack_start(self.time_l, False, False, 0); head.pack_start(self.date_l, False, False, 0)
-            self.card.pack_start(head, False, False, 4)
+            self.head = head
 
             cal = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             cal.get_style_context().add_class("section")
@@ -455,7 +481,7 @@ undershoot, overshoot { background: none; }
             cal.pack_start(nav, False, False, 0)
             self.grid = Gtk.Grid(column_homogeneous=True, row_spacing=2, column_spacing=2)
             cal.pack_start(self.grid, False, False, 0)
-            self.card.pack_start(cal, False, False, 0)
+            self.cal_page.pack_start(cal, False, False, 0)
 
             ev = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             ev.get_style_context().add_class("section")
@@ -466,7 +492,7 @@ undershoot, overshoot { background: none; }
             self.entry = Gtk.Entry(placeholder_text="Добавить: 14:30 Встреча")
             self.entry.connect("activate", self.add_event)
             ev.pack_start(self.entry, False, False, 0)
-            self.card.pack_start(ev, False, False, 0)
+            self.cal_page.pack_start(ev, False, False, 0)
 
             nf = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             nf.get_style_context().add_class("section")
@@ -478,7 +504,7 @@ undershoot, overshoot { background: none; }
             sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
             sc.add(self.nf_list)
             nf.pack_start(sc, True, True, 0)
-            self.card.pack_start(nf, True, True, 0)
+            self.nf_page.pack_start(nf, True, True, 0)
             GLib.timeout_add_seconds(5, self.tick)
 
         def tick(self):
@@ -588,21 +614,17 @@ undershoot, overshoot { background: none; }
                 os.makedirs(STATE, exist_ok=True)
                 open(CLEARED, "w").write(str(max(n["id"] for n in items)))
             run("makoctl dismiss --all")
-            self.draw_notifs()
+            self.draw_notifs(); self.host.update_badge()
 
     # ── control centre: tiles, sliders, power profile, session ──
-    class ControlCentre(Panel):
+    class ControlCentre(Page):
         """Quick settings in the Windows 11 layout (3×3 buttons with labels under them,
         brightness and volume sliders, battery + settings + power strip at the bottom),
         hanging from the top edge and sliding down like a phone shade."""
         BT = "\U000f00af"
 
-        def __init__(self):
-            super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.START, 420,
-                             slide=Gtk.RevealerTransitionType.SLIDE_DOWN)
-            self.card.set_margin_top(0)
-            for c in ("shade", "qs"):
-                self.card.get_style_context().add_class(c)
+        def __init__(self, host):
+            super().__init__(host)
             self.card.set_spacing(0)
 
             body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
@@ -767,6 +789,73 @@ undershoot, overshoot { background: none; }
         def on_bri(self, s):
             if not self._quiet:
                 self._later("bri", f"brightnessctl -q set {int(s.get_value())}%")
+
+    # ── left panel: notifications · quick settings · calendar, slides in from the left ──
+    class Hub(Panel):
+        TABS = (("notif", "\U000f009a", "Уведомления"),
+                ("cc", "\U000f062e", "Управление"),
+                ("cal", "\U000f00ed", "Календарь"))
+
+        def __init__(self):
+            super().__init__("sidebar", Gtk.Align.START, Gtk.Align.FILL, 404,
+                             slide=Gtk.RevealerTransitionType.SLIDE_RIGHT)
+            self.side = Sidebar(self)
+            self.qs = ControlCentre(self)
+            self.tab = "notif"
+
+            head = Gtk.Box(spacing=6)
+            head.get_style_context().add_class("hubhead")
+            head.pack_start(self.side.head, True, True, 0)
+            head.pack_start(B(I["gear"], ("iconbtn",), lambda: self.qs.do("luna-settings"), "Все настройки"),
+                            False, False, 0)
+            self.card.pack_start(head, False, False, 0)
+
+            bar = Gtk.Box(spacing=4, homogeneous=True)
+            bar.get_style_context().add_class("tabs")
+            self.btn, self.badge = {}, None
+            for key, icon, text in self.TABS:
+                bx = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+                bx.pack_start(L(icon, ("icon",)), False, False, 0)
+                bx.pack_start(L(text), False, False, 0)
+                if key == "notif":
+                    self.badge = L("", ("badge",), 0.5)
+                    self.badge.set_no_show_all(True)
+                    bx.pack_start(self.badge, False, False, 0)
+                b = B(bx, (), (lambda k=key: self.set_tab(k)))
+                self.btn[key] = b
+                bar.pack_start(b, True, True, 0)
+            self.card.pack_start(bar, False, False, 0)
+
+            self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
+                                   transition_duration=180, vhomogeneous=False)
+            self.stack.add_named(self.side.nf_page, "notif")
+            cc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            cc.add(self.qs.card)
+            self.stack.add_named(cc, "cc")
+            self.stack.add_named(self.side.cal_page, "cal")
+            self.card.pack_start(self.stack, True, True, 0)
+
+        def set_tab(self, key):
+            self.tab = key
+            self.stack.set_visible_child_name(key)
+            for k, b in self.btn.items():
+                ctx = b.get_style_context()
+                (ctx.add_class if k == key else ctx.remove_class)("on")
+
+        def update_badge(self):
+            n = len(notifications())
+            self.badge.set_text(str(n) if n < 100 else "99+")
+            self.badge.set_visible(n > 0)
+
+        def refresh(self):
+            self.side.refresh(); self.qs.refresh(); self.update_badge()
+
+        def open_panel(self, hover=False, tab=None):
+            super().open_panel(hover)
+            self.set_tab(tab or self.tab)
+
+        def after_show(self):
+            self.qs.after_show()
 
     # ── Start menu: search, pinned grid, all apps, recent, user + power ──
     PINS, RECENT = f"{STATE}/start-pins.json", f"{STATE}/start-recent.json"
@@ -1463,7 +1552,8 @@ undershoot, overshoot { background: none; }
         def reload(self):
             self.load_accent(); self.da.queue_draw()
 
-    panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start(), "desks": Desks()}
+    panels = {"sidebar": Hub(), "start": Start(), "desks": Desks()}
+    TAB_OF = {"cc": "cc", "calendar": "cal", "cal": "cal", "notif": "notif", "notifications": "notif"}
     island = [None]
     if os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0":
         try:
@@ -1492,19 +1582,27 @@ undershoot, overshoot { background: none; }
         if op == "hide":
             for p in panels.values(): p.close_panel()
             return
+        tab = TAB_OF.get(what)
+        if tab:
+            what = "sidebar"
         p = panels.get(what)
         if not p:
             return
-        if op == "toggle" and p.is_open():
-            p.close_panel(); return
-        if op == "show" and p.is_open():
+        if p.is_open() and op in ("toggle", "show"):
+            if tab and tab != p.tab:
+                p.set_tab(tab)                  # open on another tab: just switch to it
+            elif op == "toggle":
+                p.close_panel()
             return
         hover = len(parts) > 2 and parts[2] == "hover"
         if hover and any(o.is_open() for o in panels.values()):
             return                        # don't pop the shade over a panel you're using
         for other in panels.values():
             if other is not p: other.close_panel()
-        p.open_panel(hover)
+        if what == "sidebar":
+            p.open_panel(hover, tab)
+        else:
+            p.open_panel(hover)
         snap = os.environ.get("LUNA_SHELL_SNAP")          # debug: save a picture of the panel
         if snap:
             tries = [0]

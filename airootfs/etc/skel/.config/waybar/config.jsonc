@@ -131,6 +131,7 @@
         "format": "{:%H:%M\n%d.%m.%Y}",
         "justify": "center",
         "tooltip": false,
-        "on-click": "luna-shell toggle sidebar"
+        "on-click": "luna-shell toggle calendar",
+        "on-click-right": "luna-shell toggle notif"
     }
 }
