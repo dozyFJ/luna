@@ -1354,26 +1354,23 @@ undershoot, overshoot { background: none; }
             self.show_all()
 
         def load_accent(self):
-            """Island colours from the theme palette. The pill stays dark (an island), but
-            tinted by the theme: at night the raised surface, by day the inverse surface
-            (the palette's dark text colour), so Sakura is plum, Forest Owl green, etc."""
+            """Island colours from the theme palette, like the rest of LUNA: by day a light
+            raised surface with a thin outline (it sits on light wallpapers), at night the
+            theme's raised dark surface. The accent is the theme's primary colour."""
             cols = dict(re.findall(r"@define-color (\w+) #([0-9A-Fa-f]{6})", read(f"{CFG}/waybar/colors.css")))
             rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
             lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
             self.pill_bg, self.fg, self.fg_mute = (0.035, 0.04, 0.047), (1, 1, 1), (0.78, 0.82, 0.86)
+            self.edge = None
             if "surface" in cols and "on_surface" in cols:
                 surf, on = rgb(cols["surface"]), rgb(cols["on_surface"])
-                if lum(surf) > 0.5:          # day: inverse surface
-                    self.pill_bg, self.fg = on, surf
-                else:                        # night: raised surface of the theme
-                    self.pill_bg = rgb(cols.get("surface_container_high", cols["surface"]))
-                    self.fg = on
-                self.fg_mute = tuple(f * 0.78 + b * 0.22 for f, b in zip(self.fg, self.pill_bg))
+                self.pill_bg = rgb(cols.get("surface_container_high", cols["surface"]))
+                self.fg = on
+                if lum(surf) > 0.5 and "outline_variant" in cols:   # day: a hairline keeps it off the wallpaper
+                    self.edge = rgb(cols["outline_variant"])
+                self.fg_mute = tuple(f * 0.72 + b * 0.28 for f, b in zip(self.fg, self.pill_bg))
             if "primary" in cols:
-                r, g, b = rgb(cols["primary"])
-                if lum((r, g, b)) < 0.45:     # day accent: lift it for the dark pill
-                    r, g, b = (c + (1 - c) * 0.45 for c in (r, g, b))
-                self.accent = (r, g, b)
+                self.accent = rgb(cols["primary"])
 
         # events
         def poll(self):
@@ -1499,7 +1496,11 @@ undershoot, overshoot { background: none; }
             cr.new_sub_path()
             for cx, cy, a0 in ((x0 + W - r, r, -90), (x0 + W - r, H - r, 0), (x0 + r, H - r, 90), (x0 + r, r, 180)):
                 cr.arc(cx, cy, r, math.radians(a0), math.radians(a0 + 90))
-            cr.close_path(); cr.set_source_rgba(*self.pill_bg, 0.97 * min(1.0, H / 14)); cr.fill()
+            cr.close_path(); cr.set_source_rgba(*self.pill_bg, 0.97 * min(1.0, H / 14))
+            if self.edge and H > 2:
+                cr.fill_preserve(); cr.set_line_width(1); cr.set_source_rgba(*self.edge, min(1.0, H / 14)); cr.stroke()
+            else:
+                cr.fill()
             tw, th = self.SIZES[self.mode]
             a = max(0.0, 1 - (abs(tw - W) + abs(th - H)) / 70)      # content fades in as the pill settles
             if a <= 0.02: return False

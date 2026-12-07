@@ -445,9 +445,26 @@ menuitem { padding: 8px 14px; border-radius: 10px; color: @on_surface; }
 menuitem:hover { background-color: alpha(@primary, 0.16); }
 menuitem label { color: @on_surface; }
 dialog, .dlg { background-color: @surface_container; }
-dialog .dialog-action-area button { background-color: @surface_container_high; padding: 8px 18px; }
-dialog .dialog-action-area button.suggested-action { background-color: @primary; }
-dialog .dialog-action-area button.suggested-action label { color: @on_primary; }
+dialog .dialog-action-area button { background-color: transparent; border: 1px solid @outline_variant;
+        border-radius: 20px; padding: 8px 20px; }
+dialog .dialog-action-area button:hover { background-color: alpha(@primary, 0.10); }
+dialog .dialog-action-area button.suggested-action { background-color: @primary; border-color: @primary; }
+dialog .dialog-action-area button.suggested-action:hover { background-color: alpha(@primary, 0.88); }
+dialog .dialog-action-area button.suggested-action label { color: @on_primary; font-weight: 700; }
+.dlg .dtitle { font-size: 18px; font-weight: 700; }
+.dlg .dicon { color: @primary; font-size: 26px; min-width: 52px; min-height: 52px; border-radius: 99px;
+        background-color: @secondary_container; }
+.dlg progressbar trough, .dlg progressbar progress { min-height: 4px; }
+popover.dd { background-color: @surface_container_high; border-radius: 18px; padding: 6px;
+        border: 1px solid alpha(@outline_variant, 0.7); box-shadow: none; margin: 0; }   /* a soft shadow gets blurred into a grey block by Hyprland */
+popover.dd .ddi { border-radius: 12px; padding: 9px 16px 9px 10px; }
+popover.dd .ddi.on { background-color: @secondary_container; }
+popover.dd .ddi.on label { color: @on_secondary_container; font-weight: 700; }
+popover.dd .ddi .ck { color: @primary; min-width: 18px; }
+.btnflow flowboxchild { padding: 0; background: none; }
+.side.compact { padding: 14px 6px; }
+.side.compact .navrow { padding: 10px 0; }
+.side.compact .navrow .g { min-width: 0; font-size: 17px; }
 list, list row { background-color: transparent; }
 list row { border-radius: 14px; padding: 6px 10px; }
 list row:selected { background-color: alpha(@primary, 0.22); }
@@ -542,7 +559,7 @@ tooltip label { color: @on_surface; }
         box = Gtk.Box(spacing=14)
         box.pack_start(L(glyph or "", ("g",), 0.5), False, False, 0)
         tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
-        tl = L(title, ("t",)); tb.pack_start(tl, False, False, 0)
+        tl = L(title, ("t",), 0.0, True); tb.pack_start(tl, False, False, 0)
         subl = None
         if sub is not None:
             subl = L(sub, ("muted",), 0.0, True); tb.pack_start(subl, False, False, 0)
@@ -568,16 +585,36 @@ tooltip label { color: @on_surface; }
         """Pill with the current value; a menu of (value, label) on click."""
         b = css(Gtk.Button(), "pill")
         lab = L(dict(options).get(current, str(current) if current is not None else "—"))
+        lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(28)   # narrow window: the pill shrinks
         box = Gtk.Box(spacing=8); box.pack_start(lab, False, False, 0); box.pack_start(L(G["down"], ("muted",)), False, False, 0)
         b.add(box)
 
         def open_menu(*_):
-            m = Gtk.Menu()
+            pop = css(Gtk.Popover(relative_to=b, position=Gtk.PositionType.BOTTOM), "dd")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            chosen = [None]
             for val, text in options:
-                it = Gtk.MenuItem(label=("✓  " if val == b.value else "     ") + text)
-                it.connect("activate", lambda _i, v=val, t=text: (setattr(b, "value", v), lab.set_text(t), on_change(v)))
-                m.append(it)
-            m.show_all(); m.popup_at_widget(b, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+                on = val == b.value
+                it = css(Gtk.Button(), "ddi", *(("on",) if on else ()))
+                hb = Gtk.Box(spacing=8)
+                hb.pack_start(L("✓" if on else "", ("ck",), 0.5), False, False, 0)
+                hb.pack_start(L(text), True, True, 0)
+                it.add(hb)
+                it.connect("clicked", lambda _i, v=val, t=text: (pop.popdown(), setattr(b, "value", v),
+                                                                  lab.set_text(t), on_change(v)))
+                box.pack_start(it, False, False, 0)
+                if on:
+                    chosen[0] = it
+            if len(options) > 8:                    # long lists scroll, the current value in view
+                sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+                sw.set_max_content_height(380); sw.set_propagate_natural_height(True)
+                sw.set_propagate_natural_width(True); sw.add(box); pop.add(sw)
+                box.set_focus_vadjustment(sw.get_vadjustment())   # focusing the chosen item scrolls to it
+            else:
+                pop.add(box)
+            pop.show_all(); pop.popup()
+            if chosen[0]:
+                GLib.idle_add(lambda: (chosen[0].grab_focus(), False)[1])
         b.value = current
         b.connect("clicked", open_menu)
         return b
@@ -598,7 +635,7 @@ tooltip label { color: @on_surface; }
             box.pack_start(bb, False, False, 0)
         return box
 
-    def slider(lo, hi, value, on_change, width=240):
+    def slider(lo, hi, value, on_change, width=170):
         s = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, lo, hi, 1)
         s.set_draw_value(False); s.set_value(value); s.set_size_request(width, -1)
         pending = [None]
@@ -660,27 +697,46 @@ tooltip label { color: @on_surface; }
             self.search.connect("search-changed", self.on_search)
             self.search.connect("activate", self.on_search_go)
             side.pack_start(self.search, False, False, 8)
-            self.nav = {}
+            self.nav, self.nav_labels = {}, []
             for pid, title, glyph, _ in PAGES:
                 b = css(Gtk.Button(), "navrow")
                 box = Gtk.Box(spacing=12)
-                box.pack_start(L(glyph, ("g",), 0.5), False, False, 0); box.pack_start(L(title), False, False, 0)
+                tl = L(title); self.nav_labels.append((b, tl, title))
+                box.pack_start(L(glyph, ("g",), 0.5), False, False, 0); box.pack_start(tl, False, False, 0)
                 b.add(box); b.connect("clicked", lambda _b, p=pid: self.show(p))
                 side.pack_start(b, False, False, 0); self.nav[pid] = b
+            self.side, self.side_scroll, self.me_text, self.compact = side, ss, mt, None
+            self.connect("size-allocate", lambda w, a: GLib.idle_add(self.fit_width, a.width))
             right = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "content")
             root.pack_start(right, True, True, 0)
-            self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
+            self.scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.AUTOMATIC)   # page never sets the window minimum
             right.pack_start(self.scroll, True, True, 0)
             self.page = None
             self.connect("key-press-event", self.on_key)
             self.show(start)
+
+        def fit_width(self, width):
+            """Half a screen or less: the side bar folds to icons, so the page keeps its room."""
+            compact = width < 900
+            if compact == self.compact:
+                return False
+            self.compact = compact
+            (self.side.get_style_context().add_class if compact else self.side.get_style_context().remove_class)("compact")
+            for b, tl, title in self.nav_labels:
+                tl.set_visible(not compact)
+                b.get_child().set_child_packing(b.get_child().get_children()[0], compact, compact, 0, Gtk.PackType.START)
+                b.set_tooltip_text(title if compact else None)
+            self.me_text.set_visible(not compact)
+            self.search.set_visible(not compact)
+            self.side_scroll.set_size_request(84 if compact else 270, -1)
+            return False
 
         def on_key(self, w, ev):
             ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
             if ev.keyval == Gdk.KEY_Escape and self.search.get_text():
                 self.search.set_text(""); return True
             if ctrl and Gdk.keyval_to_lower(ev.keyval) in (Gdk.KEY_f, Gdk.KEY_Cyrillic_a):
-                self.search.grab_focus(); return True
+                self.search.set_visible(True); self.search.grab_focus(); return True
             if ctrl and Gdk.keyval_to_lower(ev.keyval) in (Gdk.KEY_q, Gdk.KEY_w, Gdk.KEY_Cyrillic_shorti, Gdk.KEY_Cyrillic_tse):
                 self.destroy(); return True
             return False
@@ -691,7 +747,7 @@ tooltip label { color: @on_surface; }
                 self.scroll.remove(old); old.destroy()
             self.anchors = {}
             self.page = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "page")
-            self.page.set_size_request(560, -1)
+            self.page.set_size_request(360, -1)
             self.page.set_hexpand(True); self.page.set_halign(Gtk.Align.FILL)
             self.scroll.add(self.page)
             self.page.pack_start(L(title, ("h1",)), False, False, 0)
@@ -737,13 +793,50 @@ tooltip label { color: @on_surface; }
             if self.page_id:
                 self.show(self.page_id)
 
+        def ask(self, title, text=None, ok="Готово", cancel=None, glyph=None, seconds=None, seconds_text=None):
+            """LUNA question / message box -> True when `ok` was pressed.
+            seconds: answer `cancel` by itself after that long (a bar runs down)."""
+            d = Gtk.Dialog(title=title, transient_for=self, modal=True); css(d, "dlg")
+            d.set_default_size(440, -1)
+            box = d.get_content_area(); box.set_spacing(14)
+            for m in ("start", "end", "top"):
+                getattr(box, f"set_margin_{m}")(24)
+            head = Gtk.Box(spacing=16)
+            head.pack_start(L(glyph or G["info"], ("dicon",), 0.5), False, False, 0)
+            tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER)
+            tb.pack_start(L(title, ("dtitle",), 0.0, True), False, False, 0)
+            sub = L(text or "", ("muted",), 0.0, True)
+            if text or seconds:
+                tb.pack_start(sub, False, False, 0)
+            head.pack_start(tb, True, True, 0)
+            box.pack_start(head, False, False, 0)
+            if cancel:
+                d.add_button(cancel, Gtk.ResponseType.CANCEL)
+            okb = d.add_button(ok, Gtk.ResponseType.OK); okb.get_style_context().add_class("suggested-action")
+            d.set_default_response(Gtk.ResponseType.OK)
+            aa = okb.get_parent(); aa.set_margin_bottom(18); aa.set_margin_end(18); aa.set_spacing(8)
+            timer = [None]
+            if seconds:
+                bar = Gtk.ProgressBar(); bar.set_fraction(1.0); box.pack_start(bar, False, False, 2)
+                t0 = time.monotonic()
+
+                def tick():
+                    left = seconds - (time.monotonic() - t0)
+                    if left <= 0:
+                        timer[0] = None; d.response(Gtk.ResponseType.CANCEL); return False
+                    bar.set_fraction(left / seconds)
+                    sub.set_text((seconds_text or "{s} с").format(s=int(left) + 1))
+                    return True
+                tick(); timer[0] = GLib.timeout_add(100, tick)
+            d.show_all(); okb.grab_focus()
+            r = d.run()
+            if timer[0]:
+                GLib.source_remove(timer[0])
+            d.destroy()
+            return r == Gtk.ResponseType.OK
+
         def say(self, title, text):
-            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.INFO,
-                                  buttons=Gtk.ButtonsType.OK, text=title)
-            css(d, "dlg")
-            if text:
-                d.format_secondary_text(text)
-            d.run(); d.destroy()
+            self.ask(title, text, ok="Понятно")
 
         def ask_text(self, title, text, default="", password=False, ok="Готово"):
             d = Gtk.Dialog(title=title, transient_for=self, modal=True); css(d, "dlg")
@@ -759,7 +852,7 @@ tooltip label { color: @on_surface; }
             d.add_button("Отмена", Gtk.ResponseType.CANCEL)
             okb = d.add_button(ok, Gtk.ResponseType.OK); okb.get_style_context().add_class("suggested-action")
             d.set_default_response(Gtk.ResponseType.OK)
-            aa = d.get_action_area(); aa.set_margin_bottom(16); aa.set_margin_end(16); aa.set_spacing(8)
+            aa = okb.get_parent(); aa.set_margin_bottom(16); aa.set_margin_end(16); aa.set_spacing(8)
             d.show_all(); e.grab_focus()
             r = d.run(); val = e.get_text(); d.destroy()
             return val if r == Gtk.ResponseType.OK else None
@@ -784,7 +877,7 @@ tooltip label { color: @on_surface; }
             lb.connect("row-activated", lambda *a: d.response(Gtk.ResponseType.OK))
             d.add_button("Отмена", Gtk.ResponseType.CANCEL)
             okb = d.add_button("Выбрать", Gtk.ResponseType.OK); okb.get_style_context().add_class("suggested-action")
-            aa = d.get_action_area(); aa.set_margin_bottom(14); aa.set_margin_end(14); aa.set_spacing(8)
+            aa = okb.get_parent(); aa.set_margin_bottom(14); aa.set_margin_end(14); aa.set_spacing(8)
             d.show_all(); e.grab_focus()
             r = d.run(); sel = lb.get_selected_row(); d.destroy()
             return sel.val if r == Gtk.ResponseType.OK and sel else None
@@ -959,10 +1052,11 @@ tooltip label { color: @on_surface; }
             perf = read(f"{STATE}/perf") == "on"
             rows.append(row(G["rocket"], "Быстрый режим", "Без размытия и теней, короче анимации — для слабых ПК",
                             switch(perf, lambda on: spawn(f"luna perf {'on' if on else 'off'}"))))
-            pw = Gtk.Box(spacing=6)
+            pw = css(Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=6,
+                                 max_children_per_line=3, halign=Gtk.Align.END), "btnflow")   # wraps in a narrow window
             for t, g, c in (("Выключить", G["power"], "systemctl poweroff"), ("Перезагрузить", G["reboot"], "systemctl reboot"),
                             ("Выйти", G["logout"], "hyprctl dispatch 'hl.dsp.exit()'")):
-                pw.pack_start(B(t, g, ("pill",), lambda cc=c: spawn(cc)), False, False, 0)
+                pw.add(B(t, g, ("pill",), lambda cc=c: spawn(cc)))
             rows.append(row(G["power"], "Завершение работы", None, pw))
             self.put(group(*rows), "Питание")
             # multitasking
@@ -1034,26 +1128,8 @@ tooltip label { color: @on_surface; }
 
         def keep_mode(self, path, old):
             """Like Windows: keep the new screen mode, or it goes back by itself in 15 s."""
-            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
-                                  buttons=Gtk.ButtonsType.NONE, text="Оставить эти параметры экрана?")
-            d.add_buttons("Вернуть", Gtk.ResponseType.CANCEL, "Оставить", Gtk.ResponseType.OK)
-            left = [15]
-            d.format_secondary_text("Прежние вернутся через 15 с")
-
-            def tick():
-                left[0] -= 1
-                if left[0] <= 0:
-                    left[0] = None
-                    d.response(Gtk.ResponseType.CANCEL)
-                    return False
-                d.format_secondary_text(f"Прежние вернутся через {left[0]} с")
-                return True
-            t = GLib.timeout_add(1000, tick)
-            r = d.run()
-            if left[0] is not None:
-                GLib.source_remove(t)
-            d.destroy()
-            if r != Gtk.ResponseType.OK:
+            if not self.ask("Оставить эти параметры экрана?", ok="Оставить", cancel="Вернуть", glyph=G["desk"],
+                            seconds=15, seconds_text="Прежние вернутся через {s} с"):
                 write(path, old)
                 spawn("hyprctl reload")
             GLib.timeout_add(1200, lambda: (self.refresh(), False)[1])
