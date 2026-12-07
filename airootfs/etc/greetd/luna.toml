@@ -3,7 +3,8 @@
 vt = 1
 
 [default_session]
-command = "cage -s -d -- /usr/local/bin/luna-greeter"
+# logind straight away: no "seatd failed" lines on the screen before the sign-in
+command = "env LIBSEAT_BACKEND=logind cage -s -d -- /usr/local/bin/luna-greeter"
 user = "greeter"
 
 # live ISO: sign the live user in automatically on first start

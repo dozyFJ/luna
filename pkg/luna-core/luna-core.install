@@ -2,6 +2,10 @@
 _tidy() {
     [ -d /run/archiso ] && return 0          # never inside the live session
     rm -f /version
+    # sign-in screen: ask logind directly (libseat tried seatd first and printed errors on the screen)
+    [ -f /etc/greetd/luna.toml ] && grep -q '^command = "cage ' /etc/greetd/luna.toml &&
+        sed -i 's|^command = "cage |command = "env LIBSEAT_BACKEND=logind cage |' /etc/greetd/luna.toml
+    return 0
 }
 post_install() { _tidy; }
 post_upgrade() { _tidy; }
