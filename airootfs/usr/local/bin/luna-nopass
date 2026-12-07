@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# luna nopass on|off|status — "no password" mode for this computer
+#
+#   on:  sudo and admin dialogs stop asking (wheel group), the user is signed in
+#        automatically at start and the idle lock no longer locks the screen
+#   off: everything asks for the password again
+# Only changes this computer; Super+L still locks on purpose.
+set -euo pipefail
+FLAG=/etc/luna/nopass
+SUDOERS=/etc/sudoers.d/90-luna-nopass
+RULES=/etc/polkit-1/rules.d/49-luna-nopass.rules
+GREET=/etc/greetd/luna.toml
+
+as_root() { [ "$(id -u)" = 0 ] || exec sudo "$0" "$@"; }
+
+the_user() {
+    local u=${SUDO_USER:-}
+    [ -z "$u" ] && [ -n "${PKEXEC_UID:-}" ] && u=$(id -nu "$PKEXEC_UID")
+    if [ -z "$u" ] || [ "$u" = root ]; then
+        u=$(getent group wheel | cut -d: -f4 | cut -d, -f1)
+    fi
+    echo "$u"
+}
+
+greet_off() { [ -f "$GREET" ] && sed -i '/^# luna nopass/,$d' "$GREET"; return 0; }
+
+case ${1:-status} in
+    on)
+        as_root "$@"
+        u=$(the_user)
+        [ -n "$u" ] || { echo "luna nopass: не нашёл пользователя-администратора" >&2; exit 1; }
+        install -d /etc/luna
+        echo "$u" > "$FLAG"
+        tmp=$(mktemp)
+        printf '# luna nopass: admins are not asked for a password (luna nopass off removes this)\n%%wheel ALL=(ALL:ALL) NOPASSWD: ALL\n' > "$tmp"
+        visudo -cqf "$tmp" && install -m 0440 "$tmp" "$SUDOERS"
+        rm -f "$tmp"
+        install -d "$(dirname "$RULES")"
+        cat > "$RULES" <<'EOF'
+// luna nopass: admins are not asked for a password (luna nopass off removes this)
+polkit.addRule(function (action, subject) {
+    if (subject.isInGroup("wheel")) return polkit.Result.YES;
+});
+EOF
+        greet_off
+        if [ -f "$GREET" ] && ! grep -q '^\[initial_session\]' "$GREET"; then
+            printf '# luna nopass: sign %s in automatically at start (luna nopass off removes this)\n[initial_session]\ncommand = "/usr/local/bin/luna-session"\nuser = "%s"\n' "$u" "$u" >> "$GREET"
+        fi
+        echo "Режим без пароля включён для $u. Вернуть пароль: luna nopass off"
+        ;;
+    off)
+        as_root "$@"
+        rm -f "$FLAG" "$SUDOERS" "$RULES"
+        greet_off
+        echo "Пароль снова спрашивается"
+        ;;
+    status)
+        if [ -e "$FLAG" ]; then echo "on ($(cat "$FLAG"))"; else echo off; fi
+        ;;
+    *)
+        sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

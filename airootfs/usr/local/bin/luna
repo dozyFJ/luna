@@ -13,6 +13,7 @@
 #   luna welcome                one-time welcome notification
 #   luna perf on|off|toggle     fast mode: no blur / shadows, shorter animations
 #   luna sound startup|notify   play a system sound;  luna sound on|off
+#   luna nopass on|off|status   no passwords on this computer (sudo, admin dialogs, sign-in, idle lock)
 set -uo pipefail
 
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -1171,6 +1172,7 @@ case ${1:-} in
     skel-sync) skel_sync "${2:-}" ;;
     restart-shell) restart_shell ;;
     perf) shift; perf "$@" ;;
+    nopass) shift; exec luna-nopass "$@" ;;
     pin) pin "$2" ;;
     open) open_app "$2" ;;
     close) close_app "$2" ;;

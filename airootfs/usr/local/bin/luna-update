@@ -109,7 +109,9 @@ def install(reboot):
     if os.geteuid() == 0:
         os.execv(ROOT, args)
     if shutil.which("sudo") and run(["sudo", "-n", "true"]).returncode == 0:
-        rc = subprocess.call(["sudo", "-n"] + args)     # live user: no password
+        rc = subprocess.call(["sudo", "-n"] + args)     # live user / luna nopass: no password
+    elif shutil.which("sudo") and sys.stdin.isatty():
+        rc = subprocess.call(["sudo"] + args)           # from a terminal: the password prompt is right there
     else:
         rc = subprocess.call(["pkexec"] + args)         # polkit asks for the admin password
     if rc == 0 and shutil.which("luna"):

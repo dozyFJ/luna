@@ -8,7 +8,7 @@ arch=(any)
 install=luna-core.install
 url="https://github.com/dozyFJ/luna"
 license=(custom)
-depends=(bash python python-gobject python-cairo gtk3 pacman-contrib
+depends=(bash python python-gobject python-cairo gtk3 pacman-contrib fakeroot
          sbsigntools mokutil efibootmgr openssl)   # Secure Boot (luna-sbsign)
 options=(!strip !debug)
 
