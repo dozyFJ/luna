@@ -11,8 +11,7 @@
     "spacing": 4,
 
     "modules-left": ["image#start", "custom/search", "custom/desks"],
-    "modules-center": ["image#pin-thunar", "image#pin-firefox", "image#pin-kitty",
-                       "wlr/taskbar"],
+    "modules-center": ["custom/apps-prev", "image#app0", "image#app1", "image#app2", "image#app3", "image#app4", "image#app5", "image#app6", "image#app7", "custom/apps-next"],
     "modules-right": ["tray", "custom/kbd", "group/status", "custom/theme", "clock", "custom/desk"],
 
     // round Start orb (Windows 7 spot, LUNA look)
@@ -41,24 +40,40 @@
         "on-scroll-down": "luna ws next"
     },
 
-    "image#pin-thunar":  { "exec": "luna pin luna-files",  "signal": 9, "size": 28, "on-click": "luna open luna-files", "on-click-middle": "luna close luna-files" },
-    "image#pin-firefox": { "exec": "luna pin firefox", "signal": 9, "size": 28, "on-click": "luna open firefox", "on-click-middle": "luna close firefox" },
-    "image#pin-kitty":   { "exec": "luna pin kitty",   "signal": 9, "size": 28, "on-click": "luna open kitty", "on-click-middle": "luna close kitty" },
+    // app strip: pinned + running apps, one row of 8, ‹ › flip pages (luna slots)
+    "custom/apps-prev": { "exec": "luna slots arrow prev", "return-type": "json", "signal": 9, "interval": 5,
+                          "on-click": "luna slots prev", "tooltip": true },
+    "custom/apps-next": { "exec": "luna slots arrow next", "return-type": "json", "signal": 9, "interval": 5,
+                          "on-click": "luna slots next", "tooltip": true },
+    "image#app0": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/0\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 0", "on-click-middle": "luna slots middle 0",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app1": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/1\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 1", "on-click-middle": "luna slots middle 1",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app2": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/2\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 2", "on-click-middle": "luna slots middle 2",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app3": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/3\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 3", "on-click-middle": "luna slots middle 3",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app4": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/4\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 4", "on-click-middle": "luna slots middle 4",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app5": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/5\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 5", "on-click-middle": "luna slots middle 5",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app6": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/6\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 6", "on-click-middle": "luna slots middle 6",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+    "image#app7": { "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/7\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+                    "on-click": "luna slots click 7", "on-click-middle": "luna slots middle 7",
+                    "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
 
-    "wlr/taskbar": {
-        "format": "{icon}",
-        "icon-size": 28,
-        "icon-theme": "Papirus",
-        "tooltip-format": "{title}",
-        "on-click": "activate",
-        "on-click-middle": "close",
-        "ignore-list": ["kitty", "firefox", "luna-files", "thunar", "Thunar"]
-    },
-
-    // far-right sliver like Windows: hide every window / bring them back
+    // far right, like Windows: hide every window of this desktop / bring them back
     "custom/desk": {
-        "format": " ",
-        "tooltip-format": "Свернуть всё (Super+M)",
+        "format": "\uf108",
+        "tooltip-format": "Свернуть все окна / вернуть (Super+M)",
         "on-click": "luna desk"
     },
 

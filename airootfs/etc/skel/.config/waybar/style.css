@@ -76,24 +76,40 @@ tooltip {
 }
 #custom-desks:hover { background: alpha(@primary, 0.35); }
 
-/* running windows: active one gets a tonal tile and an accent dash underneath */
-#taskbar { margin: 0 4px; }
-#taskbar button { padding: 0 11px; background: transparent; }
-#taskbar button.active {
-    background: alpha(@primary, 0.22);
-    box-shadow: inset 0 -3px 0 0 @primary;
+/* app strip: icons are drawn by `luna slots` (running dash / active tile baked in);
+   ‹ › appear only when there are more apps than fit, and flip a page */
+#custom-apps-prev, #custom-apps-next {
+    min-width: 26px;
+    padding: 0 4px;
+    margin: 12px 2px;
+    border-radius: 12px;
+    font-size: 12px;
+    color: @on_surface_variant;
+    background: alpha(@on_surface, 0.07);
+    transition: background-color 150ms ease;
+}
+#custom-apps-prev.on:hover, #custom-apps-next.on:hover { background: alpha(@primary, 0.30); color: @on_surface; }
+#custom-apps-prev.off, #custom-apps-next.off { color: alpha(@on_surface_variant, 0.30); background: transparent; }
+
+/* app slots: spacing is drawn inside the icon, so an empty slot takes no room */
+#image.app0, #image.app1, #image.app2, #image.app3, #image.app4, #image.app5, #image.app6, #image.app7 {
+    padding: 0;
+    margin: 6px 0;
+    border-radius: 14px;
 }
 
-/* show desktop: a thin sliver at the far right */
+/* show desktop: a real button at the very end of the bar (Windows keeps it there too) */
 #custom-desk {
-    min-width: 6px;
-    padding: 0;
-    margin: 12px 6px 12px 2px;
-    border-radius: 3px;
-    border-left: 1px solid alpha(@outline, 0.6);
-    background: transparent;
+    padding: 0 13px;
+    margin: 8px 6px 8px 4px;
+    border-radius: 14px;
+    font-size: 15px;
+    color: @on_surface_variant;
+    border-left: none;
+    background: alpha(@on_surface, 0.07);
+    transition: background-color 150ms ease;
 }
-#custom-desk:hover { background: alpha(@primary, 0.45); border-left-color: transparent; }
+#custom-desk:hover { background: alpha(@primary, 0.30); color: @on_surface; }
 
 /* right side */
 #tray, #custom-kbd { padding: 0 14px; }
