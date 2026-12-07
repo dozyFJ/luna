@@ -2,9 +2,9 @@
 """luna-shell — LUNA side panel and control centre (GTK3 + layer-shell).
 
   luna-shell toggle sidebar   left panel: clock, calendar, events, notifications
-  luna-shell toggle cc        control centre card in the middle of the screen
+  luna-shell toggle cc        control centre: shade from the top edge (or rest the pointer there)
   luna-shell toggle start     Start menu: search, pinned apps, all apps, recent, power
-  luna-shell toggle desks     desktops picker: a grid of desktop tiles (Super+Tab)
+  luna-shell toggle desks     desktops slider at the right edge (Super+Tab)
   luna-shell hide | reload    hide both | re-read theme colours
   luna-shell daemon           the resident process (started by Hyprland)
 
@@ -162,14 +162,16 @@ def ui():
     gi.require_version("Gtk", "3.0")
     gi.require_version("GtkLayerShell", "0.1")
     gi.require_version("PangoCairo", "1.0")
-    from gi.repository import Gtk, Gdk, GLib, Gio, Pango, GtkLayerShell as LS
+    from gi.repository import Gtk, Gdk, GdkPixbuf, GLib, Gio, Pango, GtkLayerShell as LS
     import shlex
 
     CSS = """
 * { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
 window { background-color: transparent; }
 #backdrop-sidebar { background-color: alpha(black, 0.10); }
-#backdrop-cc { background-color: alpha(black, 0.38); }
+#backdrop-cc { background-color: alpha(black, 0.16); }
+.card.shade { border-top: none; border-radius: 0 0 30px 30px; padding-top: 16px; }
+.shadetime { font-size: 30px; font-weight: 300; }
 .card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
         color: @on_surface; border: 1px solid @glass_rim; border-radius: 28px; padding: 18px;
         box-shadow: inset 0 1px 0 0 @glass_hi, 0 10px 32px alpha(black, 0.30); }
@@ -234,8 +236,14 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 .avatar { background-color: @primary_container; color: @on_primary_container; border-radius: 99px;
           min-width: 34px; min-height: 34px; font-weight: 600; font-size: 15px; }
 #backdrop-desks { background-color: alpha(black, 0.10); }
-.deskcard { padding: 18px 18px 16px 18px; }
-.desk { padding: 8px; border-radius: 20px; }
+.deskcard { padding: 16px 12px 12px 12px; }
+.desk { padding: 6px; border-radius: 20px; }
+.deskthumb { border-radius: 14px; border: 2px solid transparent; padding: 2px; }
+.desk:hover .deskthumb { border-color: alpha(@primary, 0.55); }
+.desk.on .deskthumb { border-color: @primary; }
+.deskbadge { background-color: alpha(black, 0.55); color: white; border-radius: 99px;
+             min-width: 24px; min-height: 24px; font-size: 12px; font-weight: 700; }
+.desk.on .deskbadge { background-color: @primary; color: @on_primary; }
 .deskprev { background-color: @glass_soft; border-radius: 14px; border: 2px solid transparent; }
 .deskadd { border: 2px dashed alpha(@on_surface_variant, 0.45); background-color: transparent; }
 .desk:hover .deskprev { border-color: alpha(@primary, 0.55); }
@@ -315,8 +323,14 @@ undershoot, overshoot { background: none; }
         return None
 
     class Panel(Gtk.Window):
-        def __init__(self, name, halign, valign, width):
+        """Full-screen layer with a soft backdrop and one card. With `slide` the card
+        slides in from that side (Gtk.RevealerTransitionType) and slides out on close."""
+        SLIDE_MS = 220
+
+        def __init__(self, name, halign, valign, width, slide=None):
             super().__init__()
+            self.hover = False               # opened by resting the pointer on a screen edge
+            self._leave_id = 0
             self.name = name
             vis = self.get_screen().get_rgba_visual()
             if vis:
@@ -338,9 +352,17 @@ undershoot, overshoot { background: none; }
             self.card.set_margin_start(12); self.card.set_margin_end(12)
             self.card.set_margin_top(12); self.card.set_margin_bottom(12)
             catcher = Gtk.EventBox()
-            catcher.add(self.card)
+            self.rev = None
+            if slide is not None:
+                self.rev = Gtk.Revealer(transition_type=slide, transition_duration=self.SLIDE_MS)
+                self.rev.add(self.card)
+                catcher.add(self.rev)
+            else:
+                catcher.add(self.card)
             catcher.set_halign(halign); catcher.set_valign(valign)
             catcher.connect("button-press-event", lambda *_: True)    # clicks on the card stay inside
+            catcher.connect("enter-notify-event", self.on_enter)
+            catcher.connect("leave-notify-event", self.on_leave)
             back.add(catcher)
             self.connect("key-press-event", self.on_key)
 
@@ -352,17 +374,47 @@ undershoot, overshoot { background: none; }
                 self.close_panel(); return True
             return False
 
-        def open_panel(self):
+        # opened by hover: closes by itself once the pointer leaves the card
+        def on_enter(self, w, ev):
+            if self._leave_id:
+                GLib.source_remove(self._leave_id); self._leave_id = 0
+            return False
+
+        def on_leave(self, w, ev):
+            if self.hover and ev.detail != Gdk.NotifyType.INFERIOR and not self._leave_id:
+                def later():
+                    self._leave_id = 0
+                    self.close_panel()
+                    return False
+                self._leave_id = GLib.timeout_add(350, later)
+            return False
+
+        def is_open(self):
+            return self.get_visible() and (self.rev is None or self.rev.get_reveal_child())
+
+        def open_panel(self, hover=False):
+            self.hover = hover
             self.refresh()
             mon = focused_monitor()          # open on the screen you're working on, not on a dead one
             if mon is not None:
                 LS.set_monitor(self, mon)
-            LS.set_keyboard_mode(self, LS.KeyboardMode.EXCLUSIVE)
+            LS.set_keyboard_mode(self, LS.KeyboardMode.NONE if hover else LS.KeyboardMode.EXCLUSIVE)
+            if self.rev:
+                self.rev.set_reveal_child(False)
             self.show_all(); self.after_show()
+            if self.rev:                     # start hidden, then slide in on the next frame
+                GLib.timeout_add(16, lambda: (self.rev.set_reveal_child(True), False)[1])
 
         def close_panel(self):
             LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
-            self.hide()
+            if self._leave_id:
+                GLib.source_remove(self._leave_id); self._leave_id = 0
+            if self.rev and self.get_visible() and self.rev.get_reveal_child():
+                self.rev.set_reveal_child(False)
+                GLib.timeout_add(self.SLIDE_MS + 30,
+                                 lambda: (self.rev.get_reveal_child() or self.hide(), False)[1])
+            else:
+                self.hide()
 
         def after_show(self):
             pass
@@ -526,9 +578,16 @@ undershoot, overshoot { background: none; }
     # ── control centre: tiles, sliders, power profile, session ──
     class ControlCentre(Panel):
         def __init__(self):
-            super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.CENTER, 440)
+            # Android-style shade: hangs from the top edge and slides down
+            super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.START, 480,
+                             slide=Gtk.RevealerTransitionType.SLIDE_DOWN)
+            self.card.set_margin_top(0)
+            self.card.get_style_context().add_class("shade")
             head = Gtk.Box(spacing=4)
-            head.pack_start(L("Центр управления", ("title",)), True, True, 6)
+            when = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.clock = L("", ("shadetime",)); self.date = L("", ("muted", "small"))
+            when.pack_start(self.clock, False, False, 0); when.pack_start(self.date, False, False, 0)
+            head.pack_start(when, True, True, 6)
             head.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-settings"), "Все настройки"), False, False, 0)
             head.pack_start(B(I["cam"], ("iconbtn",), self.shot, "Снимок области"), False, False, 0)
             head.pack_start(B(I["lock"], ("iconbtn",), lambda: self.do("hyprlock"), "Заблокировать"), False, False, 0)
@@ -603,6 +662,9 @@ undershoot, overshoot { background: none; }
             self.tiles.attach(b, col, row, 1, 1)
 
         def refresh(self):
+            now = datetime.datetime.now()
+            self.clock.set_text(now.strftime("%H:%M"))
+            self.date.set_text(f"{WEEKDAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}")
             clear(self.tiles)
             n = net_state()
             if n["kind"] == "wifi":
@@ -721,74 +783,117 @@ undershoot, overshoot { background: none; }
         img.set_pixel_size(size)
         return img
 
-    # ── desktops picker: a grid of desktop tiles above the bar's desktops button ──
+    # ── desktops slider: a column of desktop thumbnails sliding in from the right edge ──
+    WS_THUMBS = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "luna", "ws")
+
     class Desks(Panel):
-        COLS = 3
+        THUMB_W = 224
 
         def __init__(self):
-            super().__init__("desks", Gtk.Align.START, Gtk.Align.END, 0)
-            self.card.set_margin_start(250)           # sits above the desktops tile on the bar
+            super().__init__("desks", Gtk.Align.END, Gtk.Align.FILL, 0,
+                             slide=Gtk.RevealerTransitionType.SLIDE_LEFT)
             self.card.get_style_context().add_class("deskcard")
             hd = Gtk.Box(spacing=8)
-            hd.pack_start(L("Рабочие столы", ("title",)), True, True, 0)
-            hd.pack_start(L("1–9 · Esc", ("small", "muted")), False, False, 0)
+            hd.pack_start(L("Рабочие столы", ("title",)), True, True, 4)
+            hd.pack_start(L("1–9 · Esc", ("small", "muted")), False, False, 4)
             self.card.pack_start(hd, False, False, 0)
-            self.grid = Gtk.Grid(column_spacing=10, row_spacing=10)
-            self.card.pack_start(self.grid, False, False, 0)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+            sc.set_min_content_width(self.THUMB_W + 20)
+            self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            sc.add(self.col)
+            self.card.pack_start(sc, True, True, 0)
             self.count = 3
 
+        def ratio(self):
+            try:
+                m = next(m for m in json.loads(sh("hyprctl monitors -j") or "[]") if m.get("focused"))
+                return m["height"] / m["width"] if m["width"] else 0.5625
+            except (ValueError, StopIteration, KeyError, TypeError):
+                return 0.5625
+
         def refresh(self):
-            clear(self.grid)
+            clear(self.col)
+            sh("luna ws-snap", timeout=3)             # fresh picture of the desktop you're on
             try:
                 wss = json.loads(sh("hyprctl workspaces -j") or "[]")
                 cls = json.loads(sh("hyprctl clients -j") or "[]")
                 cur = json.loads(sh("hyprctl activeworkspace -j") or "{}").get("id", 1)
             except ValueError:
                 wss, cls, cur = [], [], 1
-            ids = [w["id"] for w in wss if w.get("id", 0) > 0]
-            n = max([3, cur] + ids)
+            n = max([3, cur] + [w["id"] for w in wss if w.get("id", 0) > 0])
             self.count = n
             wins = {}
             for c in cls:
                 wid = (c.get("workspace") or {}).get("id", 0)
                 if wid > 0 and c.get("mapped", True):
                     wins.setdefault(wid, []).append(c.get("class") or c.get("initialClass") or "")
+            h = int(self.THUMB_W * self.ratio())
             for i in range(1, n + 1):
-                self.grid.attach(self.tile(i, wins.get(i, []), i == cur), (i - 1) % self.COLS, (i - 1) // self.COLS, 1, 1)
+                self.col.pack_start(self.card_for(i, wins.get(i, []), i == cur, h), False, False, 0)
             if n < 9:
-                add = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-                prev = Gtk.Box(); prev.get_style_context().add_class("deskprev")
-                prev.get_style_context().add_class("deskadd")
-                prev.set_size_request(150, 88)
-                plus = L(I["plus"], ("icon",), 0.5); plus.set_hexpand(True)
+                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                prev = Gtk.Box(); prev.set_size_request(self.THUMB_W, max(56, h // 2))
+                for c in ("deskprev", "deskadd"):
+                    prev.get_style_context().add_class(c)
+                plus = L(I["plus"] + "  Новый стол", ("small",), 0.5); plus.set_hexpand(True)
                 prev.pack_start(plus, True, True, 0)
-                add.pack_start(prev, False, False, 0)
-                add.pack_start(L("Новый стол", ("small",), 0.5), False, False, 0)
-                self.grid.attach(B(add, ("desk",), lambda: self.go(n + 1), "Создать рабочий стол"),
-                                 n % self.COLS, n // self.COLS, 1, 1)
+                box.pack_start(prev, False, False, 0)
+                self.col.pack_start(B(box, ("desk",), lambda: self.go(n + 1), "Создать рабочий стол"), False, False, 0)
 
-        def tile(self, i, classes, on):
+        def card_for(self, i, classes, on, h):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            prev = Gtk.Box(spacing=6); prev.get_style_context().add_class("deskprev")
-            prev.set_size_request(150, 88)
-            inner = Gtk.Box(spacing=6); inner.set_halign(Gtk.Align.CENTER); inner.set_valign(Gtk.Align.CENTER)
+            ov = Gtk.Overlay()
+            pic = os.path.join(WS_THUMBS, f"{i}.png")
+            if classes and os.path.exists(pic):
+                try:
+                    pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(pic, self.THUMB_W, h, False)
+                    img = Gtk.Image.new_from_pixbuf(pb)
+                    frame = Gtk.Box(); frame.get_style_context().add_class("deskthumb")
+                    frame.pack_start(img, False, False, 0)
+                    ov.add(frame)
+                except GLib.Error:
+                    ov.add(self.placeholder(classes, h))
+            else:
+                ov.add(self.placeholder(classes, h))
+            badge = L(str(i), ("deskbadge",), 0.5)
+            badge.set_halign(Gtk.Align.START); badge.set_valign(Gtk.Align.START)
+            badge.set_margin_start(8); badge.set_margin_top(8)
+            ov.add_overlay(badge)
+            box.pack_start(ov, False, False, 0)
+            k = len(classes)
+            word = ("окно" if k % 10 == 1 and k % 100 != 11 else
+                    "окна" if 2 <= k % 10 <= 4 and not 12 <= k % 100 <= 14 else "окон")
+            row = Gtk.Box(spacing=6)
+            row.pack_start(L(f"Стол {i}", ("small",)), False, False, 4)
+            seen = []
+            for c in classes:
+                if c not in seen:
+                    seen.append(c)
+            icons = Gtk.Box(spacing=4)
+            for c in seen[:5]:
+                icons.pack_start(class_icon(c, 16), False, False, 0)
+            row.pack_end(icons, False, False, 2)
+            if k:
+                row.pack_start(L(f"· {k} {word}", ("small", "muted")), False, False, 0)
+            box.pack_start(row, False, False, 0)
+            cls = ("desk", "on") if on else ("desk",)
+            return B(box, cls, lambda: self.go(i), f"Перейти на рабочий стол {i} (Super+{i})")
+
+        def placeholder(self, classes, h):
+            prev = Gtk.Box(); prev.get_style_context().add_class("deskprev")
+            prev.set_size_request(self.THUMB_W, h)
+            inner = Gtk.Box(spacing=8); inner.set_halign(Gtk.Align.CENTER); inner.set_valign(Gtk.Align.CENTER)
             seen = []
             for c in classes:
                 if c not in seen:
                     seen.append(c)
             for c in seen[:4]:
-                inner.pack_start(class_icon(c, 28), False, False, 0)
-            if len(seen) > 4:
-                inner.pack_start(L(f"+{len(seen) - 4}", ("small", "muted")), False, False, 0)
+                inner.pack_start(class_icon(c, 32), False, False, 0)
             if not seen:
                 inner.pack_start(L("пусто", ("small", "muted")), False, False, 0)
             prev.pack_start(inner, True, True, 0)
-            box.pack_start(prev, False, False, 0)
-            k = len(classes)
-            sub = f" · {k} {'окно' if k % 10 == 1 and k % 100 != 11 else 'окна' if 2 <= k % 10 <= 4 and not 12 <= k % 100 <= 14 else 'окон'}" if k else ""
-            box.pack_start(L(f"Стол {i}{sub}", ("small",), 0.5), False, False, 0)
-            cls = ("desk", "on") if on else ("desk",)
-            return B(box, cls, lambda: self.go(i), f"Перейти на рабочий стол {i} (Super+{i})")
+            return prev
 
         def go(self, i):
             self.close_panel()
@@ -1367,11 +1472,16 @@ undershoot, overshoot { background: none; }
         p = panels.get(what)
         if not p:
             return
-        if op == "toggle" and p.get_visible():
+        if op == "toggle" and p.is_open():
             p.close_panel(); return
+        if op == "show" and p.is_open():
+            return
+        hover = len(parts) > 2 and parts[2] == "hover"
+        if hover and any(o.is_open() for o in panels.values()):
+            return                        # don't pop the shade over a panel you're using
         for other in panels.values():
             if other is not p: other.close_panel()
-        p.open_panel()
+        p.open_panel(hover)
         snap = os.environ.get("LUNA_SHELL_SNAP")          # debug: save a picture of the panel
         if snap:
             tries = [0]
