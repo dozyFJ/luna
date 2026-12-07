@@ -939,7 +939,7 @@ dev_pull() {
         luna theme apply >/dev/null 2>&1
         hyprctl reload >/dev/null
         pkill -x waybar; setsid -f waybar >/dev/null 2>&1
-        luna-shell hide >/dev/null 2>&1; pkill -f 'luna-shell daemon'; setsid -f luna-shell daemon >/dev/null 2>&1
+        restart_shell
         notify-send -a LUNA -t 1500 "LUNA dev" "Файлы обновлены"
     fi
     echo "luna dev: updated $(date +%T)"
@@ -959,6 +959,16 @@ dev() {
             done ;;
         *) echo "usage: luna dev pull|watch" >&2; return 1 ;;
     esac
+}
+
+# restart the shell daemon: wait for the old one to go, or the new one sees it and quits
+restart_shell() {
+    luna-shell hide >/dev/null 2>&1
+    pkill -f 'luna-shell daemon'
+    for _ in {1..20}; do pgrep -f 'luna-shell daemon' >/dev/null || break; sleep 0.1; done
+    pkill -9 -f 'luna-shell daemon'
+    rm -f "${XDG_RUNTIME_DIR:-/tmp}/luna-shell.pid"
+    setsid -f luna-shell daemon >/dev/null 2>&1
 }
 
 # ── Desktop config from updates ───────────────────────────────────
@@ -990,14 +1000,15 @@ skel_sync() {
     if (( changed )) && [ "${1:-}" = --reload ] && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
         hyprctl reload >/dev/null 2>&1
         pkill -x waybar; setsid -f waybar >/dev/null 2>&1
-        luna-shell hide >/dev/null 2>&1; pkill -f 'luna-shell daemon'; setsid -f luna-shell daemon >/dev/null 2>&1
+        restart_shell
     fi
     return 0
 }
 
 case ${1:-} in
     dev) dev "$2" ;;
-    skel-sync) skel_sync "$2" ;;
+    skel-sync) skel_sync "${2:-}" ;;
+    restart-shell) restart_shell ;;
     perf) shift; perf "$@" ;;
     pin) pin "$2" ;;
     open) open_app "$2" ;;
@@ -1011,7 +1022,7 @@ case ${1:-} in
     drawer-daemon) palette "$(applied)"; drawer_daemon ;;
     ws) shift; ws "$@" ;;
     ws-bar) ws_bar ;;
-    ws-snap) ws_snap "$2" ;;
+    ws-snap) ws_snap "${2:-}" ;;
     desk) desk ;;
     edges) edges ;;
     welcome) welcome ;;

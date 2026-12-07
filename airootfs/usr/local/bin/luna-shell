@@ -171,6 +171,21 @@ window { background-color: transparent; }
 #backdrop-sidebar { background-color: alpha(black, 0.10); }
 #backdrop-cc { background-color: alpha(black, 0.16); }
 .card.shade { border-top: none; border-radius: 0 0 30px 30px; padding-top: 16px; }
+.card.qs { padding: 0; }
+.qsbody { padding: 20px 20px 14px 20px; }
+.qspill { background-color: alpha(@on_surface, 0.09); border: 1px solid alpha(@on_surface, 0.07); border-radius: 14px; min-height: 50px; }
+.qspill button { border-radius: 14px; min-height: 50px; padding: 0; }
+.qspill.split .qsmain { border-radius: 14px 0 0 14px; }
+.qspill .qsmore { border-radius: 0 14px 14px 0; min-width: 30px; border-left: 1px solid alpha(@on_surface, 0.10); }
+.qspill .icon { font-size: 18px; }
+.qspill.on { background-color: @primary; border-color: @primary; }
+.qspill.on label { color: @on_primary; }
+.qspill.on .qsmore { border-left-color: alpha(@on_primary, 0.25); }
+.qspill.on button:hover { background-color: alpha(@on_primary, 0.12); }
+.qslabel { font-size: 12px; }
+.qspower { background-color: @glass_soft; border-radius: 14px; padding: 10px 6px; }
+.qsfoot { background-color: alpha(black, 0.16); border-radius: 0 0 30px 30px; padding: 8px 14px 10px 14px;
+          border-top: 1px solid alpha(@on_surface, 0.08); }
 .shadetime { font-size: 30px; font-weight: 300; }
 .card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
         color: @on_surface; border: 1px solid @glass_rim; border-radius: 28px; padding: 18px;
@@ -577,70 +592,65 @@ undershoot, overshoot { background: none; }
 
     # ── control centre: tiles, sliders, power profile, session ──
     class ControlCentre(Panel):
+        """Quick settings in the Windows 11 layout (3×3 buttons with labels under them,
+        brightness and volume sliders, battery + settings + power strip at the bottom),
+        hanging from the top edge and sliding down like a phone shade."""
+        BT = "\U000f00af"
+
         def __init__(self):
-            # Android-style shade: hangs from the top edge and slides down
-            super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.START, 480,
+            super().__init__("cc", Gtk.Align.CENTER, Gtk.Align.START, 420,
                              slide=Gtk.RevealerTransitionType.SLIDE_DOWN)
             self.card.set_margin_top(0)
-            self.card.get_style_context().add_class("shade")
-            head = Gtk.Box(spacing=4)
-            when = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self.clock = L("", ("shadetime",)); self.date = L("", ("muted", "small"))
-            when.pack_start(self.clock, False, False, 0); when.pack_start(self.date, False, False, 0)
-            head.pack_start(when, True, True, 6)
-            head.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-settings"), "Все настройки"), False, False, 0)
-            head.pack_start(B(I["cam"], ("iconbtn",), self.shot, "Снимок области"), False, False, 0)
-            head.pack_start(B(I["lock"], ("iconbtn",), lambda: self.do("hyprlock"), "Заблокировать"), False, False, 0)
-            head.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
-            self.card.pack_start(head, False, False, 0)
+            for c in ("shade", "qs"):
+                self.card.get_style_context().add_class(c)
+            self.card.set_spacing(0)
+
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+            body.get_style_context().add_class("qsbody")
+            self.card.pack_start(body, False, False, 0)
+
+            self.tiles = Gtk.Grid(column_homogeneous=True, row_spacing=14, column_spacing=10)
+            body.pack_start(self.tiles, False, False, 0)
+
+            sl = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            self.bri = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+            self.bri.set_draw_value(False)
+            self.bri.connect("value-changed", self.on_bri)
+            self.bri_row = Gtk.Box(spacing=6)
+            self.bri_row.pack_start(B(I["sun"], ("iconbtn",)), False, False, 0)
+            self.bri_row.pack_start(self.bri, True, True, 0)
+            sl.pack_start(self.bri_row, False, False, 0)
+            self.vol_btn = B(I["vol"], ("iconbtn",), self.toggle_mute, "Без звука")
+            self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            self.vol.set_draw_value(False)
+            self.vol.connect("value-changed", self.on_vol)
+            row = Gtk.Box(spacing=6)
+            row.pack_start(self.vol_btn, False, False, 0)
+            row.pack_start(self.vol, True, True, 0)
+            row.pack_start(B(I["right"], ("iconbtn",), lambda: self.do("luna-settings sound"), "Устройство вывода и звук"),
+                           False, False, 0)
+            sl.pack_start(row, False, False, 0)
+            body.pack_start(sl, False, False, 0)
 
             self.power_row = Gtk.Box(spacing=8, homogeneous=True)
             for icon, text, cmd in ((I["power"], "Выключить", "systemctl poweroff"),
                                     (I["reboot"], "Перезагрузка", "systemctl reboot"),
                                     (I["logout"], "Выйти", "hyprctl dispatch 'hl.dsp.exit()'")):
-                bx = Gtk.Box(spacing=8); bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text), False, False, 0)
-                self.power_row.pack_start(B(bx, ("tile",), lambda c=cmd: self.do(c)), True, True, 0)
-            self.card.pack_start(self.power_row, False, False, 0)
-
-            self.tiles = Gtk.Grid(column_homogeneous=True, row_spacing=10, column_spacing=10)
-            self.card.pack_start(self.tiles, False, False, 0)
-
-            sl = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            sl.get_style_context().add_class("section")
-            self.vol_btn = B(I["vol"], ("iconbtn",), self.toggle_mute, "Без звука")
-            self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-            self.vol.set_draw_value(False)
-            self.vol.connect("value-changed", self.on_vol)
-            row = Gtk.Box(spacing=8); row.pack_start(self.vol_btn, False, False, 0); row.pack_start(self.vol, True, True, 0)
-            sl.pack_start(row, False, False, 0)
-            self.bri = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
-            self.bri.set_draw_value(False)
-            self.bri.connect("value-changed", self.on_bri)
-            self.bri_row = Gtk.Box(spacing=8)
-            self.bri_row.pack_start(B(I["sun"], ("iconbtn",)), False, False, 0); self.bri_row.pack_start(self.bri, True, True, 0)
-            sl.pack_start(self.bri_row, False, False, 0)
-            self.card.pack_start(sl, False, False, 0)
-
-            self.prof_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            self.prof_box.pack_start(L("Режим питания", ("muted", "small")), False, False, 2)
-            self.seg = Gtk.Box(homogeneous=True); self.seg.get_style_context().add_class("seg")
-            self.prof_btns = {}
-            for key, icon, text in (("power-saver", I["leaf"], "Экономия"), ("balanced", I["gauge"], "Баланс"),
-                                    ("performance", I["rocket"], "Мощность")):
-                bx = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+                bx = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
                 bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text, ("small",)), False, False, 0)
-                b = B(bx, (), lambda k=key: self.set_profile(k))
-                self.prof_btns[key] = b; self.seg.pack_start(b, True, True, 0)
-            self.prof_box.pack_start(self.seg, False, False, 0)
-            self.card.pack_start(self.prof_box, False, False, 0)
+                self.power_row.pack_start(B(bx, ("qspower",), lambda c=cmd: self.do(c)), True, True, 0)
+            body.pack_start(self.power_row, False, False, 0)
 
-            foot = Gtk.Box(spacing=8)
-            self.batt_l = L("", ("muted", "small"))
+            foot = Gtk.Box(spacing=4)
+            foot.get_style_context().add_class("qsfoot")
+            self.batt_l = L("", ("small",))
             foot.pack_start(self.batt_l, True, True, 6)
-            foot.pack_start(B(L("Звук…", ("small",), 0.5), (), lambda: self.do("luna-settings sound")), False, False, 0)
-            foot.pack_start(B(L("Сеть…", ("small",), 0.5), (), lambda: self.do("kitty -1 --class luna-net -e iwctl")), False, False, 0)
+            foot.pack_start(B(I["lock"], ("iconbtn",), lambda: self.do("hyprlock"), "Заблокировать"), False, False, 0)
+            foot.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-settings"), "Все настройки"), False, False, 0)
+            foot.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
             self.card.pack_start(foot, False, False, 0)
             self._pending = {}
+            self._n = 0
 
         def do(self, cmd):
             self.close_panel(); run(cmd)
@@ -651,37 +661,53 @@ undershoot, overshoot { background: none; }
         def toggle_power(self):
             self.power_row.set_visible(not self.power_row.get_visible())
 
-        def tile(self, icon, title, sub, on, cb, col, row):
-            box = Gtk.Box(spacing=10)
-            box.pack_start(L(icon, ("icon",)), False, False, 0)
-            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            txt.pack_start(L(title, ("title",)), False, False, 0)
-            if sub: txt.pack_start(L(sub, ("small",)), False, False, 0)
-            box.pack_start(txt, True, True, 0)
-            b = B(box, ("tile", "on") if on else ("tile",), cb)
-            self.tiles.attach(b, col, row, 1, 1)
+        def qs(self, icon, label, on, cb, more=None, tip=None):
+            """One Windows 11 quick-setting: a rounded button (split with › when `more`)
+            and its name underneath."""
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            pill = Gtk.Box()
+            for c in ("qspill", "on") if on else ("qspill",):
+                pill.get_style_context().add_class(c)
+            main = B(icon, ("qsmain",), cb, tip or label)
+            pill.pack_start(main, True, True, 0)
+            if more:
+                pill.get_style_context().add_class("split")
+                pill.pack_start(B(I["right"], ("qsmore",), more, "Подробнее"), False, False, 0)
+            col.pack_start(pill, False, False, 0)
+            lab = L(label, ("qslabel",), 0.5)
+            lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(12)
+            col.pack_start(lab, False, False, 0)
+            self.tiles.attach(col, self._n % 3, self._n // 3, 1, 1)
+            self._n += 1
 
         def refresh(self):
-            now = datetime.datetime.now()
-            self.clock.set_text(now.strftime("%H:%M"))
-            self.date.set_text(f"{WEEKDAYS[now.weekday()]}, {now.day} {MONTHS_GEN[now.month - 1]}")
-            clear(self.tiles)
+            clear(self.tiles); self._n = 0
             n = net_state()
             if n["kind"] == "wifi":
-                self.tile(I["wifi"], "Wi‑Fi", n["sub"], n["on"], self.toggle_wifi, 0, 0)
+                self.qs(I["wifi"], n["sub"] if n["on"] and n["sub"] != "Не подключено" else "Wi‑Fi", n["on"],
+                        self.toggle_wifi, lambda: self.do("luna-settings network"), "Wi‑Fi")
             else:
-                self.tile(I["eth"], "Сеть", n["sub"], n["on"], lambda: self.do("kitty -1 --class luna-net -e iwctl"), 0, 0)
+                self.qs(I["eth"], "Сеть", n["on"], lambda: self.do("luna-settings network"),
+                        lambda: self.do("luna-settings network"), n["sub"])
+            if shutil_which("bluetoothctl"):
+                bt_on = "Powered: yes" in sh("bluetoothctl show", timeout=2)
+                self.qs(self.BT, "Bluetooth", bt_on, self.toggle_bt, lambda: self.do("luna-settings bluetooth"))
             dnd = "do-not-disturb" in sh("makoctl mode")
-            self.tile(I["bell_off"], "Не беспокоить", "Вкл" if dnd else "Выкл", dnd, self.toggle_dnd, 1, 0)
+            self.qs(I["bell_off"], "Не беспокоить", dnd, self.toggle_dnd)
             night = read(f"{STATE}/nightlight") == "on"
-            self.tile(I["bulb"], "Ночной свет", "Тёплый экран" if night else "Выкл", night, self.toggle_night, 0, 1)
+            self.qs(I["bulb"], "Ночной свет", night, self.toggle_night)
             dark = read(f"{STATE}/applied") == "night"
-            self.tile(I["moon"], "Тёмная тема", "Ночь" if dark else "День", dark, lambda: self.act("luna theme toggle"), 1, 1)
+            self.qs(I["moon"], "Тёмная тема", dark, lambda: self.act("luna theme toggle"))
+            prof = sh("powerprofilesctl get")
+            if prof:
+                saver = prof == "power-saver"
+                self.qs(I["leaf"], "Экономия", saver,
+                        lambda: self.act(f"powerprofilesctl set {'balanced' if saver else 'power-saver'}"))
             perf = read(f"{STATE}/perf") == "on"
-            self.tile(I["bolt"], "Быстрый режим", "Без эффектов" if perf else "Все эффекты", perf, lambda: self.act("luna perf toggle"), 0, 2)
+            self.qs(I["bolt"], "Быстрый режим", perf, lambda: self.act("luna perf toggle"))
             snd = luna_conf("SOUNDS", "1") == "1"
-            self.tile(I["music"], "Звуки LUNA", "Вкл" if snd else "Выкл", snd,
-                      lambda: self.act(f"luna sound {'off' if snd else 'on'}"), 1, 2)
+            self.qs(I["music"], "Звуки LUNA", snd, lambda: self.act(f"luna sound {'off' if snd else 'on'}"))
+            self.qs(I["cam"], "Снимок", False, self.shot, tip="Снимок области экрана")
             self.tiles.show_all()
 
             v, muted, ok = volume()
@@ -691,19 +717,15 @@ undershoot, overshoot { background: none; }
             b = brightness()
             self.bri_row.set_no_show_all(b is None)
             if b is not None: self.bri.set_value(b)
-            prof = sh("powerprofilesctl get")
-            self.prof_box.set_no_show_all(not prof)
-            for k, btn in self.prof_btns.items():
-                ctx = btn.get_style_context()
-                ctx.add_class("on") if k == prof else ctx.remove_class("on")
             bt = battery()
-            self.batt_l.set_text(f"{I['plug'] if bt and bt[1] == 'Charging' else I['batt']}  {bt[0]}%" if bt else "")
+            self.batt_l.set_text(f"{I['plug'] if bt and bt[1] == 'Charging' else I['batt']}  {bt[0]}%" if bt
+                                 else datetime.datetime.now().strftime("%H:%M · ") +
+                                 f"{WEEKDAYS[datetime.date.today().weekday()]}")
             self._quiet = False
 
         def after_show(self):
             self.power_row.hide()
             if self.bri_row.get_no_show_all(): self.bri_row.hide()
-            if self.prof_box.get_no_show_all(): self.prof_box.hide()
 
         def act(self, cmd):
             subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6)
@@ -712,6 +734,10 @@ undershoot, overshoot { background: none; }
         def toggle_wifi(self):
             n = net_state()
             self.act(f"rfkill {'block' if n['on'] else 'unblock'} wifi")
+
+        def toggle_bt(self):
+            on = "Powered: yes" in sh("bluetoothctl show", timeout=2)
+            self.act(f"rfkill unblock bluetooth; bluetoothctl power {'off' if on else 'on'}")
 
         def toggle_dnd(self):
             self.act("makoctl mode -t do-not-disturb")
@@ -725,9 +751,6 @@ undershoot, overshoot { background: none; }
 
         def toggle_mute(self):
             self.act("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")
-
-        def set_profile(self, k):
-            self.act(f"powerprofilesctl set {k}")
 
         def _later(self, key, cmd):
             # throttle slider commands while dragging
