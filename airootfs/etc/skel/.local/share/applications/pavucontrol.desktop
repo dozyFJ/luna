@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=PulseAudio Volume Control
+Exec=luna-settings sound
+NoDisplay=true
+# LUNA: sound lives in Settings → Система → Звук

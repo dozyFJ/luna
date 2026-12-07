@@ -677,6 +677,7 @@ tooltip label { color: @on_surface; }
             old = self.scroll.get_child()
             if old is not None:
                 self.scroll.remove(old); old.destroy()
+            self.anchors = {}
             self.page = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10), "page")
             self.page.set_size_request(560, -1)
             self.page.set_hexpand(True); self.page.set_halign(Gtk.Align.FILL)
@@ -689,11 +690,18 @@ tooltip label { color: @on_surface; }
 
         def put(self, widget, title=None):
             if title:
-                self.page.pack_start(L(title, ("h2",)), False, False, 0)
+                head = L(title, ("h2",))
+                self.anchors[title] = head
+                self.page.pack_start(head, False, False, 0)
             self.page.pack_start(widget, False, False, 0)
             return widget
 
+        SECTIONS = {"sound": ("system", "Звук")}      # shortcuts into a page section
+
         def show(self, pid):
+            anchor = None
+            if pid in self.SECTIONS:
+                pid, anchor = self.SECTIONS[pid]
             if pid not in dict((p[0], p) for p in PAGES):
                 pid = "home"
             self.page_id = pid
@@ -703,6 +711,15 @@ tooltip label { color: @on_surface; }
             self.set_title(f"{title} — Настройки" if pid != "home" else "Настройки")
             getattr(self, "page_" + pid)()
             self.scroll.show_all()
+            head = getattr(self, "anchors", {}).get(anchor) if anchor else None
+            if head is not None:
+                def jump():
+                    a = head.get_allocation()
+                    if a.y <= 0:
+                        return True              # not laid out yet
+                    self.scroll.get_vadjustment().set_value(max(0, a.y - 12))
+                    return False
+                GLib.timeout_add(30, jump)
 
         def refresh(self):
             if self.page_id:

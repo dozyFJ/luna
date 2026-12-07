@@ -637,7 +637,7 @@ undershoot, overshoot { background: none; }
             foot = Gtk.Box(spacing=8)
             self.batt_l = L("", ("muted", "small"))
             foot.pack_start(self.batt_l, True, True, 6)
-            foot.pack_start(B(L("Звук…", ("small",), 0.5), (), lambda: self.do("pavucontrol")), False, False, 0)
+            foot.pack_start(B(L("Звук…", ("small",), 0.5), (), lambda: self.do("luna-settings sound")), False, False, 0)
             foot.pack_start(B(L("Сеть…", ("small",), 0.5), (), lambda: self.do("kitty -1 --class luna-net -e iwctl")), False, False, 0)
             self.card.pack_start(foot, False, False, 0)
             self._pending = {}
@@ -747,8 +747,8 @@ undershoot, overshoot { background: none; }
 
     # ── Start menu: search, pinned grid, all apps, recent, user + power ──
     PINS, RECENT = f"{STATE}/start-pins.json", f"{STATE}/start-recent.json"
-    DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "luna-files.desktop", "org.pulseaudio.pavucontrol.desktop",
-                    "pavucontrol.desktop", "nwg-look.desktop", "btop.desktop", "htop.desktop", "nvim.desktop",
+    DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "luna-files.desktop", "luna-settings.desktop",
+                    "nwg-look.desktop", "btop.desktop", "htop.desktop", "nvim.desktop",
                     "vim.desktop"]
 
     def jload(path, default):
@@ -1052,7 +1052,7 @@ undershoot, overshoot { background: none; }
             if p is None:
                 p = []
                 for i in DEFAULT_PINS:
-                    if i in self.by_id and not ("pavucontrol" in i and any("pavucontrol" in x for x in p)):
+                    if i in self.by_id:
                         p.append(i)
             return [i for i in p if i in self.by_id]
 

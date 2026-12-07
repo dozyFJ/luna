@@ -90,7 +90,7 @@
         "format-icons": { "default": ["", "", ""] },
         "tooltip-format": "Громкость {volume}%",
         "on-click": "luna-shell toggle cc",
-        "on-click-right": "pavucontrol",
+        "on-click-right": "luna-settings sound",
         "scroll-step": 5
     },
 

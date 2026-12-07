@@ -29,7 +29,7 @@ package() {
     # so the package carries a copy that `luna skel-sync` brings into existing homes
     local skel="$pkgdir/usr/share/luna/skel"
     install -d "$skel"
-    (cd "$root/etc/skel" && find .config -type f -print0 | xargs -0 cp --parents -t "$skel")
+    (cd "$root/etc/skel" && find .config .local/share/applications -type f -print0 | xargs -0 cp --parents -t "$skel")
 
     find "$pkgdir" -name __pycache__ -prune -exec rm -rf {} +
     find "$pkgdir" -type d -exec chmod 755 {} +
