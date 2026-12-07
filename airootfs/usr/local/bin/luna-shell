@@ -4,6 +4,7 @@
   luna-shell toggle sidebar   left panel: clock, calendar, events, notifications
   luna-shell toggle cc        control centre card in the middle of the screen
   luna-shell toggle start     Start menu: search, pinned apps, all apps, recent, power
+  luna-shell toggle desks     desktops picker: a grid of desktop tiles (Super+Tab)
   luna-shell hide | reload    hide both | re-read theme colours
   luna-shell daemon           the resident process (started by Hyprland)
 
@@ -232,6 +233,15 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 .pill-flat { padding: 4px 14px 4px 4px; border-radius: 22px; }
 .avatar { background-color: @primary_container; color: @on_primary_container; border-radius: 99px;
           min-width: 34px; min-height: 34px; font-weight: 600; font-size: 15px; }
+#backdrop-desks { background-color: alpha(black, 0.10); }
+.deskcard { padding: 18px 18px 16px 18px; }
+.desk { padding: 8px; border-radius: 20px; }
+.deskprev { background-color: @glass_soft; border-radius: 14px; border: 2px solid transparent; }
+.deskadd { border: 2px dashed alpha(@on_surface_variant, 0.45); background-color: transparent; }
+.desk:hover .deskprev { border-color: alpha(@primary, 0.55); }
+.desk.on { background-color: alpha(@primary, 0.14); }
+.desk.on .deskprev { border-color: @primary; }
+.desk.on label { color: @primary; font-weight: 600; }
 menu { background-color: @surface_container_high; border-radius: 14px; padding: 6px; }
 menuitem { padding: 8px 14px; border-radius: 10px; color: @on_surface; }
 menuitem:hover { background-color: alpha(@primary, 0.16); }
@@ -288,6 +298,22 @@ undershoot, overshoot { background: none; }
         for ch in box.get_children():
             box.remove(ch)
 
+    def focused_monitor():
+        """GDK monitor Hyprland has focused (matched by layout position)."""
+        try:
+            f = next((m for m in json.loads(sh("hyprctl monitors -j") or "[]") if m.get("focused")), None)
+        except ValueError:
+            f = None
+        if not f:
+            return None
+        disp = Gdk.Display.get_default()
+        for i in range(disp.get_n_monitors()):
+            m = disp.get_monitor(i)
+            g = m.get_geometry()
+            if (g.x, g.y) == (f.get("x"), f.get("y")):
+                return m
+        return None
+
     class Panel(Gtk.Window):
         def __init__(self, name, halign, valign, width):
             super().__init__()
@@ -328,6 +354,9 @@ undershoot, overshoot { background: none; }
 
         def open_panel(self):
             self.refresh()
+            mon = focused_monitor()          # open on the screen you're working on, not on a dead one
+            if mon is not None:
+                LS.set_monitor(self, mon)
             LS.set_keyboard_mode(self, LS.KeyboardMode.EXCLUSIVE)
             self.show_all(); self.after_show()
 
@@ -676,9 +705,104 @@ undershoot, overshoot { background: none; }
         img.set_pixel_size(size)
         return img
 
+    def class_icon(cls, size):
+        """Icon for a window class: its .desktop entry first, then the icon theme."""
+        cand = [c for c in (cls, cls.lower(), cls.split(".")[-1].lower()) if c]
+        for c in cand:
+            try:
+                di = Gio.DesktopAppInfo.new(c + ".desktop")
+            except TypeError:
+                di = None
+            if di and di.get_icon():
+                return app_icon(di, size)
+        theme = Gtk.IconTheme.get_default()
+        name = next((c for c in cand if theme.has_icon(c)), "application-x-executable")
+        img = Gtk.Image.new_from_icon_name(name, Gtk.IconSize.DIALOG)
+        img.set_pixel_size(size)
+        return img
+
+    # ── desktops picker: a grid of desktop tiles above the bar's desktops button ──
+    class Desks(Panel):
+        COLS = 3
+
+        def __init__(self):
+            super().__init__("desks", Gtk.Align.START, Gtk.Align.END, 0)
+            self.card.set_margin_start(250)           # sits above the desktops tile on the bar
+            self.card.get_style_context().add_class("deskcard")
+            hd = Gtk.Box(spacing=8)
+            hd.pack_start(L("Рабочие столы", ("title",)), True, True, 0)
+            hd.pack_start(L("1–9 · Esc", ("small", "muted")), False, False, 0)
+            self.card.pack_start(hd, False, False, 0)
+            self.grid = Gtk.Grid(column_spacing=10, row_spacing=10)
+            self.card.pack_start(self.grid, False, False, 0)
+            self.count = 3
+
+        def refresh(self):
+            clear(self.grid)
+            try:
+                wss = json.loads(sh("hyprctl workspaces -j") or "[]")
+                cls = json.loads(sh("hyprctl clients -j") or "[]")
+                cur = json.loads(sh("hyprctl activeworkspace -j") or "{}").get("id", 1)
+            except ValueError:
+                wss, cls, cur = [], [], 1
+            ids = [w["id"] for w in wss if w.get("id", 0) > 0]
+            n = max([3, cur] + ids)
+            self.count = n
+            wins = {}
+            for c in cls:
+                wid = (c.get("workspace") or {}).get("id", 0)
+                if wid > 0 and c.get("mapped", True):
+                    wins.setdefault(wid, []).append(c.get("class") or c.get("initialClass") or "")
+            for i in range(1, n + 1):
+                self.grid.attach(self.tile(i, wins.get(i, []), i == cur), (i - 1) % self.COLS, (i - 1) // self.COLS, 1, 1)
+            if n < 9:
+                add = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+                prev = Gtk.Box(); prev.get_style_context().add_class("deskprev")
+                prev.get_style_context().add_class("deskadd")
+                prev.set_size_request(150, 88)
+                plus = L(I["plus"], ("icon",), 0.5); plus.set_hexpand(True)
+                prev.pack_start(plus, True, True, 0)
+                add.pack_start(prev, False, False, 0)
+                add.pack_start(L("Новый стол", ("small",), 0.5), False, False, 0)
+                self.grid.attach(B(add, ("desk",), lambda: self.go(n + 1), "Создать рабочий стол"),
+                                 n % self.COLS, n // self.COLS, 1, 1)
+
+        def tile(self, i, classes, on):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            prev = Gtk.Box(spacing=6); prev.get_style_context().add_class("deskprev")
+            prev.set_size_request(150, 88)
+            inner = Gtk.Box(spacing=6); inner.set_halign(Gtk.Align.CENTER); inner.set_valign(Gtk.Align.CENTER)
+            seen = []
+            for c in classes:
+                if c not in seen:
+                    seen.append(c)
+            for c in seen[:4]:
+                inner.pack_start(class_icon(c, 28), False, False, 0)
+            if len(seen) > 4:
+                inner.pack_start(L(f"+{len(seen) - 4}", ("small", "muted")), False, False, 0)
+            if not seen:
+                inner.pack_start(L("пусто", ("small", "muted")), False, False, 0)
+            prev.pack_start(inner, True, True, 0)
+            box.pack_start(prev, False, False, 0)
+            k = len(classes)
+            sub = f" · {k} {'окно' if k % 10 == 1 and k % 100 != 11 else 'окна' if 2 <= k % 10 <= 4 and not 12 <= k % 100 <= 14 else 'окон'}" if k else ""
+            box.pack_start(L(f"Стол {i}{sub}", ("small",), 0.5), False, False, 0)
+            cls = ("desk", "on") if on else ("desk",)
+            return B(box, cls, lambda: self.go(i), f"Перейти на рабочий стол {i} (Super+{i})")
+
+        def go(self, i):
+            self.close_panel()
+            run(f"luna ws {i}")
+
+        def on_key(self, w, ev):
+            ch = Gdk.keyval_to_unicode(ev.keyval)
+            if ch and chr(ch).isdigit() and 1 <= int(chr(ch)) <= min(9, self.count + 1):
+                self.go(int(chr(ch))); return True
+            return super().on_key(w, ev)
+
     class Start(Panel):
         def __init__(self):
-            super().__init__("start", Gtk.Align.CENTER, Gtk.Align.END, 640)
+            super().__init__("start", Gtk.Align.START, Gtk.Align.END, 640)   # pops up over the orb, like Windows 7
             self.card.set_margin_bottom(12)
             self.card.get_style_context().add_class("startcard")
             self.apps, self.by_id = [], {}
@@ -1211,7 +1335,7 @@ undershoot, overshoot { background: none; }
         def reload(self):
             self.load_accent(); self.da.queue_draw()
 
-    panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start()}
+    panels = {"sidebar": Sidebar(), "cc": ControlCentre(), "start": Start(), "desks": Desks()}
     island = [None]
     if os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0":
         try:

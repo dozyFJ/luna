@@ -61,6 +61,7 @@ libusb-compat
 linux-firmware
 linux-firmware-marvell
 linux-zen
+luna-core
 lvm2
 mako
 man-db
@@ -70,6 +71,7 @@ memtest86+-efi
 mesa
 mkinitcpio
 mkinitcpio-archiso
+mokutil
 mtools
 nano
 noto-fonts
@@ -97,6 +99,7 @@ qt5-wayland
 qt6-wayland
 reflector
 rsync
+sbsigntools
 sequoia-sq
 slurp
 smartmontools

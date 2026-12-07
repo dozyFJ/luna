@@ -25,11 +25,37 @@ local launcher = "fuzzel"
 local files    = "luna-files"
 local browser  = "firefox"
 
--- the taskbar (Waybar) reserves its own 48 px at the bottom
+-- the taskbar (Waybar) reserves its own ~68 px at the bottom
 -- display scale from Settings (~/.config/luna/scale: 1, 1.25, 1.5, 1.75, 2)
 local scale = tonumber((readline(home .. "/.config/luna/scale") or ""):match("^%d+%.?%d*$") or "1") or 1
 if scale < 1 or scale > 3 then scale = 1 end
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = scale })
+
+-- laptop panel (eDP/LVDS/DSI): when an external screen is plugged in, LUNA uses only
+-- the external one, so nothing gets centred on a broken / closed laptop screen.
+-- Keep both on with: echo on > ~/.config/luna/internal-screen
+local function is_internal(name) return name:match("^eDP") or name:match("^LVDS") or name:match("^DSI") end
+local function pick_screens()
+    if readline(home .. "/.config/luna/internal-screen") == "on" then return end
+    local ok, mons = pcall(hl.get_monitors, { all = true })
+    if not ok or not mons then return end
+    local external = false
+    for _, m in ipairs(mons) do
+        if not is_internal(m.name) then external = true end
+    end
+    for _, m in ipairs(mons) do
+        if is_internal(m.name) then
+            if external and m.enabled then
+                hl.monitor({ output = m.name, disabled = true })
+            elseif not external and not m.enabled then
+                hl.monitor({ output = m.name, mode = "preferred", position = "auto", scale = scale })
+            end
+        end
+    end
+end
+hl.on("hyprland.start", pick_screens)
+hl.on("monitor.added", pick_screens)
+hl.on("monitor.removed", pick_screens)
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
@@ -188,6 +214,7 @@ key("ALT + F11", hl.dsp.window.fullscreen())
 
 -- ── Workspaces: arrows left/right (+ screen edges, see `luna edges`) ──
 local ws = function(a) return hl.dsp.exec_cmd("luna ws " .. a) end
+key(mod .. " + Tab",            hl.dsp.exec_cmd("luna-shell toggle desks"))  -- desktops grid
 key("ALT + left",               ws("prev"))
 key("ALT + right",              ws("next"))
 key(mod .. " + CTRL + left",    ws("prev"))

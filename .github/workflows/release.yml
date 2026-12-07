@@ -1,0 +1,54 @@
+# Publish a LUNA update: push a tag like v2026.12.07 and this builds luna-core and puts the
+# [luna] pacman repo (luna.db, luna.files, the package) into a GitHub release of that tag.
+# LUNA systems read it from https://github.com/<owner>/<repo>/releases/latest/download.
+# Release notes: the annotated tag's message, or else the commit list since the previous tag.
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@v4
+      - name: Build luna-core and the [luna] repo
+        run: |
+          useradd -m builder
+          chown -R builder: .
+          su builder -c "LUNA_VERSION='${GITHUB_REF_NAME#v}' tools/build-repo.sh"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repo
+          path: repo/
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: repo
+          path: repo
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          git fetch --force origin "refs/tags/$tag:refs/tags/$tag"
+          notes=$(git tag -l --format='%(contents)' "$tag")
+          if [ -z "$(printf '%s' "$notes" | tr -d '[:space:]')" ]; then
+            prev=$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)
+            notes=$(git log --no-merges --pretty='- %s' ${prev:+"$prev.."}"$tag")
+          fi
+          printf '%s\n' "$notes" > notes.md
+          gh release create "$tag" repo/* --title "LUNA ${tag#v}" --notes-file notes.md --latest

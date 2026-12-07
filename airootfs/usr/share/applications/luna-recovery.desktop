@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Восстановление LUNA
+GenericName=Исправить загрузку, откатить обновление, сбросить пароль
+Comment=Починить установленную LUNA из среды восстановления или с флешки
+Icon=system-run
+Exec=luna-recovery
+Categories=System;

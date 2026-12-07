@@ -1,24 +1,24 @@
-// LUNA · Waybar — floating Material 3 bar
-// centre: Start · Search · pinned apps · running windows
+// LUNA · Waybar — floating Material 3 bar, Windows 7 order
+// left: Start orb · Search · desktops tile | centre: pinned apps · windows | right: status
 {
     "layer": "top",
     "position": "bottom",
     "exclusive": true,
-    "height": 52,
+    "height": 58,
     "margin-bottom": 10,
     "margin-left": 12,
     "margin-right": 12,
-    "spacing": 2,
+    "spacing": 4,
 
-    "modules-left": ["hyprland/workspaces"],
-    "modules-center": ["image#start", "custom/search",
-                       "image#pin-thunar", "image#pin-firefox", "image#pin-kitty",
+    "modules-left": ["image#start", "custom/search", "custom/desks"],
+    "modules-center": ["image#pin-thunar", "image#pin-firefox", "image#pin-kitty",
                        "wlr/taskbar"],
     "modules-right": ["tray", "custom/kbd", "group/status", "custom/theme", "clock", "custom/desk"],
 
+    // round Start orb (Windows 7 spot, LUNA look)
     "image#start": {
-        "path": "/usr/share/luna/start.svg",
-        "size": 28,
+        "path": "/usr/share/luna/start-orb.svg",
+        "size": 38,
         "on-click": "luna-shell toggle start",
         "tooltip": false
     },
@@ -29,9 +29,21 @@
         "tooltip": false
     },
 
-    "image#pin-thunar":  { "exec": "luna pin luna-files",  "signal": 9, "size": 30, "on-click": "luna open luna-files" },
-    "image#pin-firefox": { "exec": "luna pin firefox", "signal": 9, "size": 30, "on-click": "luna open firefox" },
-    "image#pin-kitty":   { "exec": "luna pin kitty",   "signal": 9, "size": 30, "on-click": "luna open kitty" },
+    // desktops: one tile; click opens a grid to pick a desktop, wheel flips through them
+    "custom/desks": {
+        "exec": "luna ws-bar",
+        "return-type": "json",
+        "interval": 2,
+        "signal": 10,
+        "on-click": "luna-shell toggle desks",
+        "on-click-right": "luna ws new",
+        "on-scroll-up": "luna ws prev",
+        "on-scroll-down": "luna ws next"
+    },
+
+    "image#pin-thunar":  { "exec": "luna pin luna-files",  "signal": 9, "size": 28, "on-click": "luna open luna-files", "on-click-middle": "luna close luna-files" },
+    "image#pin-firefox": { "exec": "luna pin firefox", "signal": 9, "size": 28, "on-click": "luna open firefox", "on-click-middle": "luna close firefox" },
+    "image#pin-kitty":   { "exec": "luna pin kitty",   "signal": 9, "size": 28, "on-click": "luna open kitty", "on-click-middle": "luna close kitty" },
 
     "wlr/taskbar": {
         "format": "{icon}",
@@ -41,15 +53,6 @@
         "on-click": "activate",
         "on-click-middle": "close",
         "ignore-list": ["kitty", "firefox", "luna-files", "thunar", "Thunar"]
-    },
-
-    // desktops as tiles: the current one is a wide filled tile, ones with windows are filled
-    "hyprland/workspaces": {
-        "format": "{icon}",
-        "format-icons": { "active": "", "default": "", "empty": "" },
-        "persistent-workspaces": { "*": 3 },
-        "on-scroll-up": "luna ws prev",
-        "on-scroll-down": "luna ws next"
     },
 
     // far-right sliver like Windows: hide every window / bring them back

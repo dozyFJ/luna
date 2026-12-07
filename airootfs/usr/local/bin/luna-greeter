@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """luna-greeter — LUNA sign-in screen for greetd (runs in cage as user `greeter`).
 
-Clock, ocean wave, profiles as outlined circles (bottom left, like Windows),
-the chosen profile in the middle with its password field, power at bottom right.
+Ocean wave behind a centred card: the chosen profile on the left; clock, date,
+password field and sign-in button on the right, reboot/power under it.
+Other profiles as outlined circles at the bottom left, like Windows.
 Passwords go straight to greetd (PAM); this program never checks them itself.
 Without $GREETD_SOCK it runs as a demo (any password is accepted).
 """
@@ -107,8 +108,12 @@ def main():
 * { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
 window { background-color: #1B3440; }
 label { color: white; }
-.time { font-size: 104px; font-weight: 300; }
-.date { font-size: 19px; color: alpha(white, 0.78); }
+.card { background-color: alpha(#0F1E26, 0.55); border: 1px solid alpha(white, 0.14); border-radius: 28px;
+        box-shadow: 0 18px 48px alpha(black, 0.35); padding: 16px; }
+.cardbody { margin: 20px 24px 0 24px; }
+.sep { background-color: alpha(white, 0.14); min-width: 1px; }
+.time { font-size: 72px; font-weight: 300; }
+.date { font-size: 17px; color: alpha(white, 0.78); }
 .who { font-size: 24px; font-weight: 500; }
 .hint { font-size: 12px; color: alpha(white, 0.5); }
 .err { font-size: 13px; color: @error; }
@@ -120,7 +125,8 @@ button { background-image: none; background-color: transparent; border: none; bo
          border-radius: 22px; padding: 6px 12px; color: white; }
 button:hover { background-color: alpha(white, 0.10); }
 button label { color: inherit; }
-.go { min-width: 48px; min-height: 48px; padding: 0; border-radius: 99px; background-color: @primary; color: @on_primary; }
+.go { min-height: 48px; padding: 0 18px; border-radius: 26px; background-color: @primary; color: @on_primary;
+      font-size: 15px; font-weight: 600; }
 .go:hover { background-color: shade(@primary, 1.08); }
 .prof { padding: 6px 14px 6px 6px; border-radius: 34px; }
 .prof.sel { background-color: alpha(white, 0.14); }
@@ -179,7 +185,7 @@ button label { color: inherit; }
                 cr.set_source_rgb(min(1, r * .35 + .65), min(1, g * .35 + .65), min(1, b * .35 + .65)); cr.show_text(t)
             cr.restore()
             if ring:
-                cr.arc(c, c, c - 1.6, 0, 2 * math.pi); cr.set_line_width(3)
+                cr.new_path(); cr.arc(c, c, c - 1.6, 0, 2 * math.pi); cr.set_line_width(3)
                 cr.set_source_rgb(r, g, b); cr.stroke()
             return False
         a.connect("draw", draw)
@@ -214,12 +220,21 @@ button label { color: inherit; }
     GLib.timeout_add(50, lambda: (bg.queue_draw(), True)[1])
     over.add(bg)
 
-    # clock
-    clock = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
-    clock.set_margin_top(70)
-    tl = L("", ("time",)); dl = L("", ("date",))
-    clock.pack_start(tl, False, False, 0); clock.pack_start(dl, False, False, 0)
-    over.add_overlay(clock)
+    # centred card: profile on the left, clock + password + buttons on the right
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    card.get_style_context().add_class("card")
+    body = Gtk.Box(spacing=36); body.get_style_context().add_class("cardbody")
+    left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, valign=Gtk.Align.CENTER)
+    sep = Gtk.Box(); sep.get_style_context().add_class("sep")
+    right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, valign=Gtk.Align.CENTER)
+    right.set_size_request(320, -1)
+    for w in (left, sep, right): body.pack_start(w, False, False, 0)
+    pwr = Gtk.Box()  # reboot / power in the card's bottom corners
+    card.pack_start(body, False, False, 0); card.pack_start(pwr, False, False, 0)
+    over.add_overlay(card)
+
+    tl = L("", ("time",), 0.0); dl = L("", ("date",), 0.0)
+    dl.set_margin_bottom(10)
 
     def tick():
         n = datetime.datetime.now()
@@ -227,31 +242,26 @@ button label { color: inherit; }
         return True
     tick(); GLib.timeout_add_seconds(1, tick)
 
-    # chosen profile + password
-    mid = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-    mid.set_margin_top(150)
+    # left: chosen profile
     av_holder = Gtk.Box(halign=Gtk.Align.CENTER)
     who = L("", ("who",))
-    row = Gtk.Box(spacing=8, halign=Gtk.Align.CENTER)
-    pw = Gtk.Entry(placeholder_text="Пароль", visibility=False); pw.set_size_request(300, -1)
-    go = Gtk.Button(); go.add(L(G["right"])); go.get_style_context().add_class("go")
-    row.pack_start(pw, False, False, 0); row.pack_start(go, False, False, 0)
-    msg = L("", ("err",)); hint = L("Enter — войти", ("hint",))
-    for w in (av_holder, who, row, msg, hint): mid.pack_start(w, False, False, 0)
-    over.add_overlay(mid)
+    left.pack_start(av_holder, False, False, 0); left.pack_start(who, False, False, 0)
+
+    # right: time, date, password, sign-in, then reboot (left) / power (right)
+    pw = Gtk.Entry(placeholder_text="Пароль", visibility=False)
+    go = Gtk.Button(); go.add(L("Войти")); go.get_style_context().add_class("go")
+    msg = L("", ("err",), 0.0)
+    for ic, tip, cmd, end in ((G["reboot"], "Перезагрузка", "systemctl reboot", False),
+                              (G["power"], "Выключить", "systemctl poweroff", True)):
+        b = Gtk.Button(); b.add(L(ic)); b.get_style_context().add_class("pw"); b.set_tooltip_text(tip)
+        b.connect("clicked", lambda _b, c=cmd: subprocess.Popen(c.split()))
+        (pwr.pack_end if end else pwr.pack_start)(b, False, False, 0)
+    for w in (tl, dl, pw, go, msg): right.pack_start(w, False, False, 0)
 
     # profiles, bottom left
     plist = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.START, valign=Gtk.Align.END)
     plist.set_margin_start(28); plist.set_margin_bottom(28)
     over.add_overlay(plist)
-
-    # power, bottom right
-    pwr = Gtk.Box(spacing=10, halign=Gtk.Align.END, valign=Gtk.Align.END)
-    pwr.set_margin_end(28); pwr.set_margin_bottom(28)
-    for ic, tip, cmd in ((G["reboot"], "Перезагрузка", "systemctl reboot"), (G["power"], "Выключить", "systemctl poweroff")):
-        b = Gtk.Button(); b.add(L(ic)); b.get_style_context().add_class("pw"); b.set_tooltip_text(tip)
-        b.connect("clicked", lambda _b, c=cmd: subprocess.Popen(c.split())); pwr.pack_start(b, False, False, 0)
-    over.add_overlay(pwr)
 
     def show():
         u = users[sel[0]]

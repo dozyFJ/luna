@@ -1,0 +1,12 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/lib/modules/*/vmlinuz
+Target = usr/lib/systemd/boot/efi/systemd-boot*.efi
+Target = usr/lib/luna/secureboot/*
+
+[Action]
+Description = Signing the kernel and boot loader for Secure Boot (LUNA)...
+When = PostTransaction
+Exec = /usr/local/lib/luna/luna-sbsign

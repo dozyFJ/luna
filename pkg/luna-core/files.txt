@@ -1,0 +1,32 @@
+# What the luna-core package owns, relative to airootfs/ (globs allowed, directories are recursive).
+# These files reach systems through the [luna] pacman repo (GitHub Releases), so they update
+# with "luna-update" / pacman -Syu. build.sh leaves them out of the ISO's airootfs and installs
+# the package instead. Live-only files (live user, mirror chooser, greetd autologin) stay in airootfs.
+usr/local/bin/luna
+usr/local/bin/luna-android
+usr/local/bin/luna-clean
+usr/local/bin/luna-compat
+usr/local/bin/luna-files
+usr/local/bin/luna-greeter
+usr/local/bin/luna-installer
+usr/local/bin/luna-recovery
+usr/local/bin/luna-session
+usr/local/bin/luna-settings
+usr/local/bin/luna-setup
+usr/local/bin/luna-shell
+usr/local/bin/luna-update
+usr/local/lib/luna
+usr/local/share/applications/wine.desktop
+usr/share/applications/luna-*.desktop
+usr/share/backgrounds/luna
+usr/share/doc/luna
+usr/share/luna
+usr/share/plymouth/themes/luna
+usr/share/sounds/luna
+usr/share/libalpm/hooks/95-luna-secureboot.hook
+etc/ananicy.d/00-luna.types
+etc/ananicy.d/luna
+etc/sysctl.d/99-luna-speed.conf
+etc/tmpfiles.d/luna.conf
+etc/systemd/system/greetd.service.d/luna.conf
+etc/systemd/system/luna-boottime.service

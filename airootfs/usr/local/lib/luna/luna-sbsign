@@ -1,0 +1,40 @@
+#!/bin/bash
+# Secure Boot on an installed LUNA: sign the kernel(s) and systemd-boot with this computer's own
+# key (/etc/luna/secureboot, made by the installer, enrolled in MOK) and keep the shim chain on the
+# EFI partition current:  \EFI\luna\shimx64.efi (Microsoft) -> grubx64.efi (systemd-boot) -> kernel.
+# Run by the pacman hook after kernel/systemd updates. Without the key it does nothing.
+set -u
+D=/etc/luna/secureboot
+KEY=$D/MOK.key CRT=$D/MOK.crt SHIM=/usr/lib/luna/secureboot
+[ -r "$KEY" ] && [ -r "$CRT" ] || exit 0
+command -v sbsign >/dev/null || { echo "luna-sbsign: sbsigntools missing" >&2; exit 1; }
+esp=$(bootctl --print-esp-path 2>/dev/null) || esp=/boot
+rc=0
+
+sign() { # file [output]
+    local in=$1 out=${2:-$1}
+    [ -f "$in" ] || return 0
+    if [ "$in" = "$out" ] && sbverify --cert "$CRT" "$in" >/dev/null 2>&1; then return 0; fi
+    if sbsign --key "$KEY" --cert "$CRT" --output "$out" "$in" >/dev/null 2>&1; then
+        echo "luna-sbsign: signed $out"
+    else
+        echo "luna-sbsign: could not sign $in" >&2; rc=1
+    fi
+}
+
+for k in /boot/vmlinuz-*; do sign "$k"; done
+
+sd=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
+if [ -f "$sd" ]; then
+    sign "$sd" "$sd.signed"            # bootctl install/update prefer the .signed file
+    if [ -f "$sd.signed" ] && [ -d "$esp/EFI" ]; then
+        install -Dm644 "$sd.signed" "$esp/EFI/luna/grubx64.efi"
+        [ -f "$esp/EFI/systemd/systemd-bootx64.efi" ] && cp -f "$sd.signed" "$esp/EFI/systemd/systemd-bootx64.efi"
+    fi
+fi
+if [ -f "$SHIM/shimx64.efi" ] && [ -d "$esp/EFI" ]; then
+    for f in shimx64.efi mmx64.efi; do
+        cmp -s "$SHIM/$f" "$esp/EFI/luna/$f" || install -Dm644 "$SHIM/$f" "$esp/EFI/luna/$f"
+    done
+fi
+exit $rc

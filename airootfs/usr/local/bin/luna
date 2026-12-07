@@ -395,6 +395,16 @@ open_app() {  # click on a pin: focus the running app, else start it
     setsid -f sh -c "$(pin_field "$c" 2)" >/dev/null 2>&1
 }
 
+close_app() {  # right/middle click on a pin: close every window of that app
+    local c=$1 a
+    [[ $c =~ ^[A-Za-z0-9._-]+$ ]] || return 1
+    for a in $(hyprctl clients -j 2>/dev/null | jq -r --arg c "$c" \
+               '.[] | select((.class | ascii_downcase) == ($c | ascii_downcase)) | .address'); do
+        hyprctl dispatch "hl.dsp.focus({ window = 'address:$a' })" >/dev/null 2>&1 &&
+            hyprctl dispatch "hl.dsp.window.close()" >/dev/null 2>&1
+    done
+}
+
 taskwatch() {  # keep the running-app list fresh for the pins (cheap: 2×/s)
     local cur prev=x
     while :; do
@@ -716,6 +726,7 @@ ws() {
         move-next) t=$(( cur < 9 ? cur + 1 : 9 )); b=move ;;
         move-prev) t=$(( cur > 1 ? cur - 1 : 1 )); b=move ;;
         move)      t=$b; b=move ;;
+        new)       t=$(desk_count); t=$(( t < 9 ? t + 1 : 9 )) ;;   # a fresh desktop after the last one
         *)         t=$a ;;
     esac
     [[ $t =~ ^[0-9]+$ ]] || return 1
@@ -726,7 +737,25 @@ ws() {
     else
         hyprctl dispatch "hl.dsp.focus({ workspace = $t })" >/dev/null
     fi
+    pkill -RTMIN+10 -x waybar 2>/dev/null     # desktops tile on the bar updates at once
     osd_ws "$t"
+}
+
+# how many desktops to show: at least 3, up to the highest one in use
+desk_count() {
+    local n
+    n=$(hyprctl workspaces -j 2>/dev/null | jq '[.[] | select(.id > 0) | .id] | max // 1')
+    (( n < 3 )) && n=3
+    echo "$n"
+}
+
+# Waybar "custom/desks": grid icon + number of the current desktop
+ws_bar() {
+    local cur n
+    cur=$(cur_ws); n=$(desk_count)
+    (( cur > n )) && n=$cur
+    printf '{"text":"%s  %s","tooltip":"Рабочий стол %s из %s\\nЩелчок: все столы · колесо: листать · ПКМ: новый","class":"desks"}\n' \
+        $'\U000f0570' "$cur" "$cur" "$n"
 }
 
 # ── Show desktop (Super+M / far-right sliver of the bar) ──────────
@@ -896,11 +925,47 @@ dev() {
     esac
 }
 
+# ── Desktop config from updates ───────────────────────────────────
+# luna-core ships the default desktop config in /usr/share/luna/skel (bar, Hyprland,
+# terminal…). After an update, bring the user's copy up to date: a file that changed
+# in the update is replaced; if the user had edited it, their version is kept as *.bak.
+SKEL=/usr/share/luna/skel
+skel_sync() {
+    local sums="$CFG/luna/skel.sums" f rel new old mine changed=0
+    [ -d "$SKEL" ] || return 0
+    mkdir -p "$CFG/luna"; touch "$sums"
+    while IFS= read -r -d '' f; do
+        rel=${f#"$SKEL"/}
+        new=$(sha256sum "$f" | cut -d' ' -f1)
+        old=$(awk -v r="$rel" '$2 == r {print $1}' "$sums")
+        [ "$new" = "$old" ] && continue                          # already applied
+        if [ -f "$HOME/$rel" ]; then
+            mine=$(sha256sum "$HOME/$rel" | cut -d' ' -f1)
+            if [ "$mine" != "$new" ]; then
+                [ -n "$old" ] && [ "$mine" != "$old" ] && cp -f "$HOME/$rel" "$HOME/$rel.bak"
+                [ -z "$old" ] && cp -f "$HOME/$rel" "$HOME/$rel.bak"
+                install -Dm644 "$f" "$HOME/$rel"; changed=1
+            fi
+        else
+            install -Dm644 "$f" "$HOME/$rel"; changed=1
+        fi
+        awk -v r="$rel" '$2 != r' "$sums" > "$sums.tmp"; echo "$new $rel" >> "$sums.tmp"; mv -f "$sums.tmp" "$sums"
+    done < <(find "$SKEL" -type f -print0)
+    if (( changed )) && [ "${1:-}" = --reload ] && [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
+        hyprctl reload >/dev/null 2>&1
+        pkill -x waybar; setsid -f waybar >/dev/null 2>&1
+        luna-shell hide >/dev/null 2>&1; pkill -f 'luna-shell daemon'; setsid -f luna-shell daemon >/dev/null 2>&1
+    fi
+    return 0
+}
+
 case ${1:-} in
     dev) dev "$2" ;;
+    skel-sync) skel_sync "$2" ;;
     perf) shift; perf "$@" ;;
     pin) pin "$2" ;;
     open) open_app "$2" ;;
+    close) close_app "$2" ;;
     taskwatch) taskwatch ;;
     sound) sound "$2" ;;
     theme) shift; theme_cmd "$@" ;;
@@ -909,6 +974,7 @@ case ${1:-} in
     drawer) exec luna-shell toggle start ;;     # Start menu (nwg-drawer kept as `luna drawer-daemon`)
     drawer-daemon) palette "$(applied)"; drawer_daemon ;;
     ws) shift; ws "$@" ;;
+    ws-bar) ws_bar ;;
     desk) desk ;;
     edges) edges ;;
     welcome) welcome ;;

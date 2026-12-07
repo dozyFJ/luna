@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""luna-recovery-root — the root side of «Восстановление LUNA» (runs in the live/recovery system).
+
+  luna-recovery-root list                    JSON: LUNA systems found on the disks
+  luna-recovery-root boot     ROOTPART       reinstall systemd-boot, rebuild initramfs, fix the boot entry
+  luna-recovery-root fsck     ROOTPART       check and repair the file system (e2fsck -f -y)
+  luna-recovery-root rollback ROOTPART       undo the last upgrade (older packages from the pacman cache)
+  luna-recovery-root password ROOTPART USER  new password for USER (read from stdin)
+  luna-recovery-root reset    ROOTPART       put LUNA back as installed, keeping profiles, files and settings
+
+Progress like luna-install-root: "STEP i n text", "PCT n", "LOG text", "DONE", "ERROR text".
+"""
+import importlib.machinery, importlib.util, json, os, re, subprocess, sys
+
+MNT = "/mnt/luna-recovery"
+SRC = "/run/archiso/airootfs"
+ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+HERE = os.path.dirname(os.path.realpath(__file__))
+
+
+def out(*a):
+    print(*a, flush=True)
+
+
+class Fail(Exception):
+    pass
+
+
+def run(*cmd, check=True, data=None, env=None):
+    r = subprocess.run(list(cmd), capture_output=True, text=True, input=data, env=env)
+    if check and r.returncode:
+        raise Fail(f"{os.path.basename(cmd[0])}: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout
+
+
+def installer():
+    """luna-install-root as a module: its POST script and rsync copy are reused here."""
+    p = os.path.join(HERE, "luna-install-root")
+    l = importlib.machinery.SourceFileLoader("luna_install_root", p)
+    s = importlib.util.spec_from_loader("luna_install_root", l)
+    m = importlib.util.module_from_spec(s); l.exec_module(m)
+    return m
+
+
+def lsblk():
+    cols = "NAME,PATH,SIZE,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,UUID,MOUNTPOINTS,PKNAME,MODEL"
+    return json.loads(run("lsblk", "-J", "-b", "-o", cols))["blockdevices"]
+
+
+def parts():
+    for d in lsblk():
+        for p in d.get("children") or []:
+            p["disk"], p["model"] = d["path"], (d.get("model") or "").strip()
+            yield p
+
+
+def mounted_at(path):
+    return run("findmnt", "-no", "TARGET", path, check=False).split()
+
+
+def with_root(part, rw=False):
+    """Mount part at MNT (and its disk's EFI partition at MNT/boot when rw)."""
+    os.makedirs(MNT, exist_ok=True)
+    if os.path.ismount(MNT):
+        run("umount", "-R", MNT, check=False)
+    run("mount", "-o", "rw" if rw else "ro", part, MNT)
+    if rw:
+        disk = next((p["disk"] for p in parts() if p["path"] == part), None)
+        esp = next((p["path"] for p in parts() if p["disk"] == disk and (p.get("parttype") or "").lower() == ESP), None)
+        if esp:
+            run("mount", "-o", "umask=0077", esp, MNT + "/boot")
+        return esp
+    return None
+
+
+def release():
+    if os.path.ismount(MNT):
+        run("sync", check=False)
+        run("umount", "-R", MNT, check=False)
+
+
+def last_upgrade(log):
+    """[(name, old, new)] of the newest pacman transaction that upgraded something."""
+    blocks, cur = [], None
+    for line in log.splitlines():
+        if "[ALPM] transaction started" in line:
+            cur = []
+        elif "[ALPM] transaction completed" in line and cur is not None:
+            if cur:
+                blocks.append((line[1:20], cur))
+            cur = None
+        elif cur is not None:
+            m = re.search(r"\[ALPM\] upgraded (\S+) \((\S+) -> (\S+)\)", line)
+            if m:
+                cur.append(m.groups())
+    return blocks[-1] if blocks else (None, [])
+
+
+def find_systems():
+    found = []
+    for p in parts():
+        if p.get("fstype") not in ("ext4", "btrfs", "xfs"):
+            continue
+        busy = mounted_at(p["path"])
+        try:
+            if busy:
+                continue
+            with_root(p["path"])
+            osr = open(MNT + "/etc/os-release").read() if os.path.exists(MNT + "/etc/os-release") else ""
+            if not re.search(r"^ID=luna\b", osr, re.M):
+                continue
+            users = []
+            for line in open(MNT + "/etc/passwd"):
+                f = line.split(":")
+                if len(f) > 6 and 1000 <= int(f[2]) < 60000 and not f[6].strip().endswith(("nologin", "false")):
+                    users.append(dict(login=f[0], name=f[4].split(",")[0] or f[0]))
+            try:
+                when, ups = last_upgrade(open(MNT + "/var/log/pacman.log", errors="replace").read())
+            except OSError:
+                when, ups = None, []
+            ver = next((d.rsplit("-", 2)[0][len("luna-core-"):] for d in os.listdir(MNT + "/var/lib/pacman/local")
+                        if d.startswith("luna-core-")), None) if os.path.isdir(MNT + "/var/lib/pacman/local") else None
+            found.append(dict(part=p["path"], disk=p["disk"], model=p["model"], size=p["size"],
+                              host=open(MNT + "/etc/hostname").read().strip() if os.path.exists(MNT + "/etc/hostname") else "luna",
+                              version=ver, users=users, last_upgrade=when, upgraded=len(ups)))
+        except (OSError, ValueError, Fail):
+            pass
+        finally:
+            release()
+    return found
+
+
+def chroot(script, env_extra=None):
+    env = dict(os.environ, LC_ALL="C.UTF-8", **(env_extra or {}))
+    r = subprocess.run(["arch-chroot", MNT, "bash", "-c", script], capture_output=True, text=True, env=env)
+    for line in (r.stdout + r.stderr).splitlines()[-12:]:
+        out("LOG " + line)
+    if r.returncode:
+        raise Fail("Команда в системе завершилась с ошибкой (см. журнал)")
+
+
+def act_boot(part):
+    out("STEP 1 3 Подключаю систему")
+    esp = with_root(part, rw=True)
+    if not esp:
+        raise Fail("На диске не найден раздел EFI")
+    uuid = run("blkid", "-s", "UUID", "-o", "value", part).strip()
+    out("STEP 2 3 Пересобираю initramfs и загрузчик")
+    chroot(r"""set -e
+kdir=$(dirname "$(ls /usr/lib/modules/*/vmlinuz | head -n1)")
+pkgbase=$(cat "$kdir/pkgbase")
+install -m 0644 "$kdir/vmlinuz" "/boot/vmlinuz-$pkgbase"
+mkinitcpio -p "$pkgbase"
+bootctl install --esp-path=/boot 2>/dev/null || bootctl update --esp-path=/boot --graceful || bootctl install --esp-path=/boot --no-variables
+install -d /boot/loader/entries
+[ -f /boot/loader/loader.conf ] || printf 'default luna.conf\ntimeout 5\nconsole-mode keep\neditor no\n' > /boot/loader/loader.conf
+cat > /boot/loader/entries/luna.conf <<EOF
+title   LUNA Linux
+linux   /vmlinuz-$pkgbase
+initrd  /initramfs-$pkgbase.img
+options root=UUID=$ROOT_UUID rw quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto nowatchdog
+EOF
+# Secure Boot: sign again with this computer's key (bootctl just put unsigned copies in place)
+[ ! -x /usr/local/lib/luna/luna-sbsign ] || /usr/local/lib/luna/luna-sbsign || true
+""", dict(ROOT_UUID=uuid))
+    out("STEP 3 3 Завершаю")
+    release()
+
+
+def act_fsck(part):
+    out("STEP 1 1 Проверяю диск")
+    release()
+    r = subprocess.run(["e2fsck", "-f", "-y", part], capture_output=True, text=True)
+    for line in (r.stdout + r.stderr).splitlines()[-10:]:
+        out("LOG " + line)
+    if r.returncode >= 4:       # 0 clean, 1 fixed, 2 fixed (reboot), 4+ left errors
+        raise Fail(f"Проверка нашла ошибки, которые не удалось исправить (код {r.returncode})")
+
+
+def act_rollback(part):
+    out("STEP 1 3 Ищу последнее обновление")
+    with_root(part, rw=True)
+    when, ups = last_upgrade(open(MNT + "/var/log/pacman.log", errors="replace").read())
+    if not ups:
+        raise Fail("В журнале pacman нет обновлений, которые можно откатить")
+    cache = MNT + "/var/cache/pacman/pkg"
+    files, missing = [], []
+    for name, old, _new in ups:
+        hit = sorted(f for f in os.listdir(cache) if f.startswith(f"{name}-{old}-") and f.endswith((".pkg.tar.zst", ".pkg.tar.xz"))) \
+            if os.path.isdir(cache) else []
+        (files.append("/var/cache/pacman/pkg/" + hit[0]) if hit else missing.append(f"{name} {old}"))
+    out(f"LOG Обновление от {when}: {len(ups)} пакетов, в кэше есть {len(files)}")
+    if missing:
+        out("LOG Нет в кэше: " + ", ".join(missing[:12]) + (" …" if len(missing) > 12 else ""))
+    if not files:
+        raise Fail("Старых версий пакетов нет в кэше — откатить нечего")
+    out("STEP 2 3 Возвращаю прежние версии")
+    chroot("pacman -U --noconfirm --noprogressbar " + " ".join(files))
+    out("STEP 3 3 Завершаю")
+    release()
+
+
+def act_password(part, user):
+    out("STEP 1 2 Меняю пароль")
+    pw = sys.stdin.readline().rstrip("\n")
+    if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", user) or len(pw) < 4 or ":" in user:
+        raise Fail("Неверное имя или слишком короткий пароль (нужно хотя бы 4 символа)")
+    with_root(part, rw=True)
+    if not any(l.split(":")[0] == user for l in open(MNT + "/etc/passwd")):
+        raise Fail(f"Пользователь {user} не найден")
+    r = subprocess.run(["arch-chroot", MNT, "chpasswd"], input=f"{user}:{pw}\n", capture_output=True, text=True)
+    if r.returncode:
+        raise Fail("chpasswd: " + r.stderr.strip()[-300:])
+    out("STEP 2 2 Завершаю")
+    release()
+
+
+KEEP = ["/home", "/root", "/boot", "/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow", "/etc/subuid",
+        "/etc/subgid", "/etc/fstab", "/etc/hostname", "/etc/locale.conf", "/etc/locale.gen", "/etc/localtime",
+        "/etc/vconsole.conf", "/etc/adjtime", "/etc/machine-id", "/etc/sudoers.d/luna-oobe",
+        "/etc/dbus-1/system.d/luna-oobe.conf", "/var/lib/luna", "/var/cache/luna-greeter", "/var/lib/iwd",
+        "/var/lib/bluetooth", "/var/log", "/lost+found",
+        "/etc/luna/secureboot"]   # this computer's Secure Boot key: already enrolled in MOK
+
+
+def act_reset(part):
+    if not os.path.isdir(SRC):
+        raise Fail("Нет образа LUNA: сброс работает только из среды восстановления или с флешки LUNA")
+    inst = installer()
+    out("STEP 1 4 Подключаю систему")
+    if not with_root(part, rw=True):
+        raise Fail("На диске не найден раздел EFI")
+    uuid = run("blkid", "-s", "UUID", "-o", "value", part).strip()
+    out("STEP 2 4 Возвращаю системные файлы")
+    cmd = ["rsync", "-aHAX", "--numeric-ids", "--delete", "--no-inc-recursive", "--info=progress2"]
+    cmd += [f"--exclude={k}" for k in KEEP] + [SRC + "/", MNT + "/"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    buf, last = b"", -1
+    while True:
+        ch = p.stdout.read(256)
+        if not ch:
+            break
+        buf += ch
+        *chunks, buf = re.split(rb"[\r\n]", buf)
+        for c in chunks:
+            m = re.search(rb"\s(\d{1,3})%", c)
+            if m and int(m.group(1)) != last:
+                last = int(m.group(1)); out(f"PCT {last}")
+    if p.wait():
+        raise Fail("rsync: " + p.stderr.read().decode(errors="replace").strip()[-400:])
+    out("STEP 3 4 Настраиваю систему и загрузчик")
+    with open(MNT + "/root/luna-post.sh", "w") as f:
+        f.write(inst.POST)
+    try:
+        chroot("bash /root/luna-post.sh && (locale-gen >/dev/null 2>&1 || true)",
+               dict(ROOT_UUID=uuid, CMDLINE=inst.CMDLINE, KEEP_USERS="1",
+                    DUAL="1" if os.path.exists(MNT + "/etc/adjtime") and "LOCAL" in open(MNT + "/etc/adjtime").read() else "0"))
+    finally:
+        os.remove(MNT + "/root/luna-post.sh")
+    out("STEP 4 4 Завершаю")
+    release()
+
+
+def main():
+    a = sys.argv[1:]
+    if os.geteuid() != 0:
+        out("ERROR нужны права root"); return 1
+    if a[:1] == ["list"]:
+        out(json.dumps(dict(systems=find_systems(), live=os.path.isdir(SRC),
+                            recovery="luna.recovery" in open("/proc/cmdline").read().split()), ensure_ascii=False))
+        return 0
+    acts = dict(boot=act_boot, fsck=act_fsck, rollback=act_rollback, reset=act_reset)
+    try:
+        if len(a) == 2 and a[0] in acts and a[1].startswith("/dev/"):
+            acts[a[0]](a[1])
+        elif len(a) == 3 and a[0] == "password" and a[1].startswith("/dev/"):
+            act_password(a[1], a[2])
+        else:
+            print(__doc__.strip(), file=sys.stderr); return 2
+        out("DONE"); return 0
+    except Fail as e:
+        out(f"ERROR {e}")
+    except Exception as e:
+        out(f"ERROR {type(e).__name__}: {e}")
+    release()
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

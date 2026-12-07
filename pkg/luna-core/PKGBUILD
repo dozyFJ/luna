@@ -1,0 +1,38 @@
+# LUNA's own files as one package. Built by tools/build-repo.sh (locally and in GitHub Actions);
+# the version comes from LUNA_VERSION (the release tag without the leading "v").
+pkgname=luna-core
+pkgver=${LUNA_VERSION:-0}
+pkgrel=1
+pkgdesc="LUNA Linux: shell, settings, sign-in screen, update center, themes and tools"
+arch=(any)
+url="https://github.com/dozyFJ/luna"
+license=(custom)
+depends=(bash python python-gobject python-cairo gtk3 pacman-contrib
+         sbsigntools mokutil efibootmgr openssl)   # Secure Boot (luna-sbsign)
+options=(!strip !debug)
+
+package() {
+    local root="$startdir/../../airootfs" pattern src rel
+    shopt -s nullglob
+    while IFS= read -r pattern; do
+        [[ -z $pattern || $pattern == \#* ]] && continue
+        local matches=("$root"/$pattern)
+        (( ${#matches[@]} )) || { echo "luna-core: nothing matches $pattern" >&2; return 1; }
+        for src in "${matches[@]}"; do
+            rel=${src#"$root"/}
+            install -d "$pkgdir/$(dirname "$rel")"
+            cp -a --no-preserve=ownership "$src" "$pkgdir/$rel"
+        done
+    done < "$startdir/files.txt"
+
+    # default desktop config (bar, Hyprland, terminal…): /etc/skel only reaches new users,
+    # so the package carries a copy that `luna skel-sync` brings into existing homes
+    local skel="$pkgdir/usr/share/luna/skel"
+    install -d "$skel"
+    (cd "$root/etc/skel" && find .config -type f -print0 | xargs -0 cp --parents -t "$skel")
+
+    find "$pkgdir" -name __pycache__ -prune -exec rm -rf {} +
+    find "$pkgdir" -type d -exec chmod 755 {} +
+    find "$pkgdir" -type f -exec chmod 644 {} +
+    chmod 755 "$pkgdir"/usr/local/bin/* "$pkgdir"/usr/local/lib/luna/*
+}

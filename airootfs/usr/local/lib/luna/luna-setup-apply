@@ -24,6 +24,10 @@ def run(*cmd, data=None):
 
 if os.geteuid() != 0:
     die("must run as root")
+# first boot of an installed system: the greeter user may run this once, to make the first profile
+OOBE_FILES = ("/etc/sudoers.d/luna-oobe", "/etc/dbus-1/system.d/luna-oobe.conf")
+if os.environ.get("SUDO_USER") == "greeter" and os.path.exists("/var/lib/luna/oobe-done"):
+    die("setup is already done")
 try:
     d = json.load(sys.stdin)
 except ValueError:
@@ -74,6 +78,11 @@ run("install", "-m", "0644", face, f"{u.pw_dir}/.face")
 run("chown", "-R", f"{u.pw_uid}:{u.pw_gid}", f"{u.pw_dir}/.config", f"{u.pw_dir}/.face")
 
 open("/var/lib/luna/oobe-done", "w").write(login + "\n")
+for f in OOBE_FILES:          # the first-boot rights end with the first profile
+    try:
+        os.remove(f)
+    except FileNotFoundError:
+        pass
 
 # open the new profile's desktop right away: one-time greetd config, then restart greetd
 # in a few seconds (the setup screen says hello meanwhile). This ends the current session.

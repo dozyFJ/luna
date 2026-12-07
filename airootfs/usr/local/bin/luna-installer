@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""luna-installer — «Установка LUNA»: put LUNA from the live ISO onto a disk.
+
+  luna-installer          choose where (free space next to Windows, or a whole disk), confirm, install
+  luna-installer --demo   walk through the screens with a made-up PC, change nothing
+
+The work is done by /usr/local/lib/luna/luna-install-root (sudo in the live session).
+"""
+import json, math, os, subprocess, sys, threading, time
+
+DEMO = "--demo" in sys.argv
+ROOT = "/usr/local/lib/luna/luna-install-root"
+PALETTE = "/usr/share/luna/themes/ocean.palette"
+SB_NOTE = ("Secure Boot можно не выключать: после перезагрузки появится синий экран MokManager — "
+           "выберите «Enroll MOK» → «Continue» → «Yes» и введите пароль luna.")
+G = dict(disk="", win="", warn="")
+GIB = 1024 ** 3
+
+DEMO_LIST = {"efi": True, "live": True, "disks": [
+    {"path": "/dev/sda", "model": "IXUR 256GB", "size": 256 * 10 ** 9, "tran": "sata", "removable": False, "pttype": "gpt",
+     "windows": True, "free": 0, "esp": "/dev/sda1", "esp_free": 900 * 1024 ** 2, "can_free": False,
+     "why": "Свободного места меньше 24 ГБ", "shrink_why": "",
+     "shrink": {"part": "/dev/sda3", "size": 197 * GIB, "used": 61 * GIB, "max": 126 * GIB, "label": "Windows"},
+     "parts": [{"path": "/dev/sda1", "size": GIB, "fstype": "vfat", "label": "SYSTEM"},
+               {"path": "/dev/sda3", "size": 197 * GIB, "fstype": "ntfs", "label": "Windows"}]}]}
+
+
+def palette():
+    d = dict(primary="90DCFF", on_primary="003546", primary_container="4FC3F0", error="FFB4AB")
+    try:
+        for tok in open(PALETTE).read().split():
+            if tok.startswith("night_") and "=" in tok:
+                k, v = tok[6:].split("=", 1); d[k] = v
+    except OSError:
+        pass
+    return d
+
+
+def gb(n):
+    return f"{n / GIB:.0f} ГБ" if n >= 10 * GIB else f"{n / GIB:.1f} ГБ".replace(".", ",")
+
+
+def root_cmd(*args):
+    if os.geteuid() == 0:
+        return [ROOT, *args]
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+        return ["sudo", "-n", ROOT, *args]
+    return ["pkexec", ROOT, *args]
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk, GLib
+    import cairo
+
+    P = palette()
+    rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    css = "".join(f"@define-color {k} #{v};" for k, v in P.items()) + """
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
+window { background-color: #1B3440; }
+label { color: white; }
+.card { background-color: alpha(#0F1E26, 0.62); border: 1px solid alpha(white, 0.14); border-radius: 28px;
+        box-shadow: 0 18px 48px alpha(black, 0.35); padding: 34px 38px; }
+.h1 { font-size: 28px; font-weight: 600; }
+.sub { font-size: 14px; color: alpha(white, 0.72); }
+.small { font-size: 12px; color: alpha(white, 0.6); }
+.err { color: @error; }
+.opt { background-image: none; background-color: alpha(white, 0.06); border: 2px solid transparent; border-radius: 18px;
+       padding: 14px 16px; box-shadow: none; }
+.opt:hover { background-color: alpha(white, 0.10); }
+.opt:checked { border-color: @primary; background-color: alpha(@primary, 0.12); }
+.opt .t { font-size: 15px; font-weight: 600; }
+.opt.danger:checked { border-color: @error; background-color: alpha(@error, 0.10); }
+.ico { font-size: 22px; min-width: 34px; }
+.off { opacity: 0.5; }
+button.go, button.ghost { background-image: none; border: none; box-shadow: none; border-radius: 24px;
+        min-height: 44px; padding: 0 24px; font-size: 15px; font-weight: 600; }
+button.go { background-color: @primary; color: @on_primary; }
+button.go label { color: @on_primary; }
+button.go:disabled { opacity: 0.45; }
+button.go.danger { background-color: @error; }
+button.ghost { background-color: alpha(white, 0.08); }
+button.ghost:hover { background-color: alpha(white, 0.14); }
+checkbutton label { font-size: 14px; }
+scale trough { min-height: 8px; border-radius: 4px; background-color: alpha(white, 0.14); border: none; }
+scale highlight { background-image: none; background-color: @primary; border: none; border-radius: 4px; }
+scale slider { background-image: none; background-color: @primary; border: none; box-shadow: none;
+               min-width: 22px; min-height: 22px; border-radius: 11px; }
+progressbar trough { min-height: 10px; border-radius: 5px; background-color: alpha(white, 0.12); border: none; }
+progressbar progress { min-height: 10px; border-radius: 5px; background-color: @primary; border: none; }
+"""
+    prov = Gtk.CssProvider(); prov.load_from_data(css.encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+    def L(text="", c=(), x=0.0, wrap=True):
+        lab = Gtk.Label(label=text, xalign=x)
+        if wrap:
+            lab.set_line_wrap(True); lab.set_max_width_chars(58)
+        for n in c: lab.get_style_context().add_class(n)
+        return lab
+
+    def Btn(text, cls, cb):
+        b = Gtk.Button(label=text)
+        for c in cls.split(): b.get_style_context().add_class(c)
+        b.connect("clicked", lambda *_: cb()); return b
+
+    win = Gtk.Window(title="Установка LUNA")
+    win.set_default_size(1100, 720)
+    over = Gtk.Overlay(); win.add(over)
+
+    t0 = time.monotonic(); bg = Gtk.DrawingArea()
+
+    def draw_bg(w, cr):
+        W, H = w.get_allocated_width(), w.get_allocated_height(); t = time.monotonic() - t0
+        g = cairo.LinearGradient(0, 0, 0, H)
+        g.add_color_stop_rgb(0, 0.1059, 0.2039, 0.2431); g.add_color_stop_rgb(1, 0.1961, 0.4549, 0.5569)
+        cr.set_source(g); cr.paint()
+        pr = rgb(P["primary_container"]); base = H * 0.8
+        for k, (amp, per, spd, al) in enumerate(((18, 1.0, 0.9, 0.24), (12, 0.7, -1.3, 0.16))):
+            cr.move_to(0, H)
+            for x in range(0, W + 9, 8):
+                cr.line_to(x, base + k * 16 + amp * math.sin(2 * math.pi * x / (W * per) + t * spd * 0.6 + k * 2.1))
+            cr.line_to(W, H); cr.close_path(); cr.set_source_rgba(*pr, al); cr.fill()
+        return False
+    bg.connect("draw", draw_bg); over.add(bg)
+    GLib.timeout_add(50, lambda: (bg.queue_draw(), True)[1])
+
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    card.get_style_context().add_class("card"); card.set_size_request(620, -1)
+    over.add_overlay(card)
+    title = L("Установка LUNA", ("h1",)); sub = L("", ("sub",))
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    foot = Gtk.Box(spacing=10); foot.set_margin_top(10)
+    for w in (title, sub, body, foot): card.pack_start(w, False, False, 0)
+
+    st = dict(choice=None, data=None)
+
+    def clear():
+        for box in (body, foot):
+            for ch in box.get_children(): box.remove(ch); ch.destroy()
+
+    # ── 1. where ──
+    def page_choose():
+        clear(); title.set_text("Установка LUNA")
+        data = st["data"]
+        if not data["efi"]:
+            sub.set_text("Компьютер загружен в старом режиме BIOS. LUNA ставится только в режиме UEFI: "
+                         "включите UEFI в настройках BIOS и загрузите флешку снова.")
+            foot.pack_end(Btn("Закрыть", "ghost", win.destroy), False, False, 0); card.show_all(); return
+        if not data["live"] and not DEMO:
+            sub.set_text("LUNA уже установлена на этом компьютере. Установщик работает только с флешки LUNA.")
+            foot.pack_end(Btn("Закрыть", "ghost", win.destroy), False, False, 0); card.show_all(); return
+        sub.set_text("Куда поставить LUNA? Это займёт 5–15 минут.")
+        opts, group = [], None
+        for d in data["disks"]:
+            name = f"{d['model']} · {gb(d['size'])}" + (" · USB" if d["tran"] == "usb" else "")
+            if d["can_free"]:
+                opts.append((("free", d), G["win"] if d["windows"] else G["disk"],
+                             ("Рядом с Windows" if d["windows"] else "В свободное место") + f" — {gb(d['free'])}",
+                             f"{name}. Остальные разделы не затрагиваются; при включении будет меню LUNA / Windows. "
+                             "4 ГБ из них — среда восстановления.", False))
+            elif d["free"] >= 10 * GIB and d["why"]:
+                opts.append((None, G["disk"], f"Свободное место на {d['model']} — {gb(d['free'])}", d["why"], False))
+            sh = d.get("shrink")
+            if sh:
+                opts.append((("shrink", d), G["win"], "Рядом с Windows — забрать место у Windows",
+                             f"{name}. Диск Windows станет меньше, её файлы останутся на месте. "
+                             f"Размер LUNA выберете дальше: до {gb(sh['max'])}.", False))
+            elif d.get("shrink_why") and d["windows"] and not d["can_free"]:
+                opts.append((None, G["win"], "Рядом с Windows", d["shrink_why"], False))
+            what = ", ".join(f"{p['label'] or p['fstype'] or 'раздел'} {gb(p['size'])}" for p in d["parts"][:4]) or "пустой"
+            opts.append((("whole", d), G["warn"], f"Стереть весь диск {name}",
+                         ("Удалит ВСЁ: " if d["parts"] else "Диск ") + what + (" — включая Windows!" if d["windows"] else ""), True))
+        if not opts:
+            sub.set_text("Не нашёл подходящего диска: нужно хотя бы 24 ГБ свободного места на GPT-диске с разделом EFI "
+                         "или отдельный диск.")
+        nxt = Btn("Далее", "go", page_confirm); nxt.set_sensitive(False)
+        for choice, ico, t, s, danger in opts:
+            rb = Gtk.RadioButton.new_from_widget(group); rb.set_mode(False)
+            if group is None: group = rb
+            rb.get_style_context().add_class("opt")
+            if danger: rb.get_style_context().add_class("danger")
+            row = Gtk.Box(spacing=12)
+            row.pack_start(L(ico, ("ico",), 0.5, False), False, False, 0)
+            tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            tb.pack_start(L(t, ("t",)), False, False, 0); tb.pack_start(L(s, ("small",)), False, False, 0)
+            row.pack_start(tb, True, True, 0); rb.add(row)
+            if choice is None:
+                rb.set_sensitive(False); rb.get_style_context().add_class("off")
+            rb.connect("toggled", lambda b, c=choice: (st.__setitem__("choice", c), nxt.set_sensitive(True)) if b.get_active() else None)
+            body.pack_start(rb, False, False, 0)
+        # GTK always activates the first radio: start with none chosen
+        if group is not None:
+            hidden = Gtk.RadioButton.new_from_widget(group); hidden.set_active(True); st["choice"] = None
+        foot.pack_end(nxt, False, False, 0)
+        card.show_all()
+
+    # ── 2. sure? ──
+    def page_confirm():
+        mode, d = st["choice"]; clear()
+        if mode == "free":
+            title.set_text("Всё готово к установке")
+            sub.set_text(f"LUNA займёт {gb(d['free'])} свободного места на диске {d['model']}. "
+                         + ("Windows и её файлы останутся как есть. " if d["windows"] else "")
+                         + "После перезагрузки при включении появится меню выбора системы.")
+            body.pack_start(L(SB_NOTE, ("small",)), False, False, 0)
+            go = Btn("Установить", "go", start)
+        elif mode == "shrink":
+            sh = d["shrink"]
+            title.set_text("Сколько места дать LUNA?")
+            sub.set_text(f"Диск Windows ({sh['label']}, {gb(sh['size'])}) станет меньше на выбранный размер. "
+                         "Файлы Windows останутся на месте; при первом запуске Windows один раз проверит диск — так и должно быть.")
+            lo, hi = 24, max(24, sh["max"] // GIB)
+            adj = Gtk.Adjustment(value=min(hi, max(lo, 40)), lower=lo, upper=hi, step_increment=1, page_increment=5)
+            sc = Gtk.Scale(orientation=Gtk.Orientation.HORIZONTAL, adjustment=adj, digits=0, draw_value=False)
+            sc.set_margin_top(6)
+            info = Gtk.Box(spacing=10)
+            lun, wn = L("", ("t",)), L("", ("small",), 1.0)
+            info.pack_start(lun, True, True, 0); info.pack_end(wn, True, True, 0)
+
+            def upd(*_):
+                v = int(adj.get_value()); st["size"] = v * GIB
+                lun.set_text(f"LUNA: {v} ГБ")
+                left = sh["size"] - v * GIB
+                wn.set_text(f"Windows: {gb(left)}, из них свободно {gb(left - sh['used'])}")
+            adj.connect("value-changed", upd); upd()
+            for w in (sc, info):
+                body.pack_start(w, False, False, 0)
+            body.pack_start(L("Перед установкой сохраните важные файлы: уменьшение раздела надёжно, но копия не помешает. "
+                              + SB_NOTE, ("small",)), False, False, 0)
+            go = Btn("Установить", "go", start)
+        else:
+            title.set_text(f"Стереть {d['model']}?")
+            sub.set_text(f"Все разделы и файлы на диске {d['path']} ({gb(d['size'])}) будут удалены без возможности "
+                         "восстановления" + (", включая Windows" if d["windows"] else "") + ". На их место встанет LUNA.")
+            go = Btn("Стереть и установить", "go danger", start); go.set_sensitive(False)
+            cb = Gtk.CheckButton(label="Я понимаю, что всё на этом диске будет удалено")
+            cb.connect("toggled", lambda b: go.set_sensitive(b.get_active()))
+            body.pack_start(cb, False, False, 0)
+        foot.pack_start(Btn("Назад", "ghost", page_choose), False, False, 0)
+        foot.pack_end(go, False, False, 0)
+        card.show_all()
+
+    # ── 3. installing ──
+    def start():
+        mode, d = st["choice"]; clear()
+        title.set_text("Устанавливаю LUNA"); sub.set_text("Не выключайте компьютер и не вынимайте флешку.")
+        step = L("Готовлюсь…", ("t",)); bar = Gtk.ProgressBar(); det = L("", ("small",))
+        for w in (step, bar, det): body.pack_start(w, False, False, 0)
+        card.show_all()
+        logs = []
+        span = {1: (0, .03), 2: (.03, .06), 3: (.06, .07), 4: (.07, .72), 5: (.72, .84), 6: (.84, .99), 7: (.99, 1)}
+        cur = [1]
+
+        def ui(text=None, frac=None, detail=None):
+            if text is not None: step.set_text(text)
+            if frac is not None: bar.set_fraction(min(1, frac))
+            if detail is not None: det.set_text(detail)
+            return False
+
+        def lines():
+            if DEMO:
+                for i, t in enumerate(("Размечаю диск", "Форматирую разделы", "Подключаю разделы", "Копирую систему"), 1):
+                    yield f"STEP {i} 7 {t}"; time.sleep(0.4)
+                for p in range(0, 101, 4):
+                    yield f"PCT {p}"; time.sleep(0.05)
+                yield "STEP 5 7 Настраиваю систему и загрузчик"; time.sleep(0.8)
+                yield "STEP 6 7 Создаю среду восстановления"; time.sleep(0.8)
+                yield "STEP 7 7 Завершаю"; time.sleep(0.3); yield "DONE"; return
+            args = ["install", mode, d["path"]] + ([str(st["size"])] if mode == "shrink" else [])
+            p = subprocess.Popen(root_cmd(*args), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+            yield from p.stdout
+            p.wait()
+
+        def work():
+            result = None
+            for line in lines():
+                line = line.rstrip()
+                if line.startswith("STEP "):
+                    _, i, n, text = line.split(" ", 3); cur[0] = int(i)
+                    GLib.idle_add(ui, text, span[cur[0]][0], "")
+                elif line.startswith("PCT "):
+                    a, b = span[cur[0]]; pct = int(line[4:])
+                    GLib.idle_add(ui, None, a + (b - a) * pct / 100, f"{pct}%")
+                elif line.startswith("LOG "):
+                    logs.append(line[4:]); del logs[:-8]
+                elif line == "DONE":
+                    result = ""
+                elif line.startswith("ERROR "):
+                    result = line[6:]
+                else:
+                    logs.append(line); del logs[:-8]
+            GLib.idle_add(finish, result if result is not None else "Установщик завершился без ответа", logs)
+        threading.Thread(target=work, daemon=True).start()
+
+    # ── 4. done / failed ──
+    def finish(err, logs):
+        clear()
+        if not err:
+            title.set_text("LUNA установлена")
+            sub.set_text("Перезагрузите компьютер и выньте флешку, когда экран погаснет. "
+                         "При включении выберите LUNA — откроется первая настройка: регион, сеть и ваш профиль.")
+            foot.pack_end(Btn("Перезагрузить", "go", lambda: subprocess.Popen(["systemctl", "reboot"]) if not DEMO else win.destroy()),
+                          False, False, 0)
+            foot.pack_start(Btn("Остаться в live-режиме", "ghost", win.destroy), False, False, 0)
+        else:
+            title.set_text("Установка не удалась")
+            sub.set_text(err); sub.get_style_context().add_class("err")
+            if logs:
+                body.pack_start(L("\n".join(logs), ("small",)), False, False, 0)
+            foot.pack_start(Btn("Назад", "ghost", lambda: (sub.get_style_context().remove_class("err"), page_choose())),
+                            False, False, 0)
+        card.show_all()
+        return False
+
+    def load():
+        if DEMO:
+            return DEMO_LIST
+        r = subprocess.run(root_cmd("list"), capture_output=True, text=True, timeout=60)
+        return json.loads(r.stdout)
+
+    def loaded(data):
+        if isinstance(data, Exception):
+            clear(); sub.set_text(f"Не удалось прочитать список дисков: {data}")
+            foot.pack_end(Btn("Закрыть", "ghost", win.destroy), False, False, 0); card.show_all(); return False
+        st["data"] = data; page_choose()
+        if DEMO and os.environ.get("LUNA_INSTALLER_DEMO_CHOICE"):     # screenshots of the next page
+            st["choice"] = (os.environ["LUNA_INSTALLER_DEMO_CHOICE"], data["disks"][0]); page_confirm()
+        return False
+
+    sub.set_text("Ищу диски…")
+
+    def t():
+        try:
+            d = load()
+        except Exception as e:
+            d = e
+        GLib.idle_add(loaded, d)
+    threading.Thread(target=t, daemon=True).start()
+
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    snap = os.environ.get("LUNA_INSTALLER_SNAP")
+    if snap:
+        def shoot():
+            gw = win.get_window(); pb = Gdk.pixbuf_get_from_window(gw, 0, 0, gw.get_width(), gw.get_height())
+            if pb: pb.savev(snap, "png", [], [])
+            Gtk.main_quit(); return False
+        GLib.timeout_add(int(os.environ.get("LUNA_INSTALLER_SNAP_MS", "2500")), shoot)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

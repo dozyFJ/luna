@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""luna-install-root — install LUNA from the live ISO onto a disk (runs as root).
+
+  luna-install-root list                        JSON: disks and where LUNA can go
+  luna-install-root install free  DISK [--dry-run]   into the largest free space (next to Windows)
+  luna-install-root install whole DISK [--dry-run]   erase DISK and use all of it
+  luna-install-root install shrink DISK BYTES [--dry-run]
+                                     make the Windows (NTFS) partition BYTES smaller, LUNA goes there
+
+Progress on stdout, one per line: "STEP i n text", "PCT n", "LOG text", "DONE", "ERROR text".
+"free" needs a GPT disk that already has an EFI system partition (a Windows PC has one):
+LUNA gets a new ext4 partition in the free space, the kernel and systemd-boot go onto the
+existing EFI partition, and systemd-boot finds Windows Boot Manager there on its own.
+Nothing else on the disk is touched. The installed system opens LUNA setup on first boot.
+"""
+import json, os, re, shutil, subprocess, sys, tempfile
+
+GIB = 1024 ** 3
+MIB = 1024 ** 2
+WIN_KEEP = 10 * GIB         # Windows keeps at least this much free space after shrinking
+RECOV = 4 * GIB             # recovery partition: a copy of the live image, booted from the boot menu
+MIN_ROOT = 20 * GIB + RECOV
+BOOTMNT = "/run/archiso/bootmnt/luna"
+MIN_ESP_FREE = 120 * 1024 ** 2
+ESP = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+SRC = "/run/archiso/airootfs"
+MNT = "/mnt/luna-install"
+CMDLINE = "rw quiet splash loglevel=3 rd.udev.log_level=3 systemd.show_status=auto nowatchdog"
+DRY = "--dry-run" in sys.argv
+
+
+def out(*a):
+    print(*a, flush=True)
+
+
+class Fail(Exception):
+    pass
+
+
+def run(*cmd, check=True, dry_ok=False, **kw):
+    """Run a command; in --dry-run only print it (unless dry_ok: read-only commands)."""
+    if DRY and not dry_ok:
+        out("LOG $ " + " ".join(cmd)); return ""
+    r = subprocess.run(list(cmd), capture_output=True, text=True, **kw)
+    if check and r.returncode:
+        raise Fail(f"{os.path.basename(cmd[0])}: {(r.stderr or r.stdout).strip()[-400:]}")
+    return r.stdout
+
+
+def lsblk(dev=None):
+    cols = "NAME,PATH,SIZE,TYPE,TRAN,MODEL,RM,RO,PTTYPE,PARTTYPE,PARTLABEL,FSTYPE,LABEL,MOUNTPOINTS,PKNAME"
+    return json.loads(run("lsblk", "-J", "-b", "-o", cols, *([dev] if dev else []), dry_ok=True))["blockdevices"]
+
+
+def boot_disk():
+    """The disk the live system was started from — never offered as a target."""
+    src = run("findmnt", "-no", "SOURCE", "/run/archiso/bootmnt", check=False, dry_ok=True).strip()
+    if not src:
+        return None
+    pk = run("lsblk", "-no", "PKNAME", src, check=False, dry_ok=True).strip()
+    return "/dev/" + pk if pk else src
+
+
+def free_regions(dev):
+    """[(start_sector, end_sector, bytes)] of unpartitioned space, largest first."""
+    ss = run("blockdev", "--getss", dev, check=False, dry_ok=True).strip()
+    ss = int(ss) if ss.isdigit() else 512
+    regs = []
+    for line in run("sfdisk", "-F", dev, check=False, dry_ok=True).splitlines():
+        m = re.match(r"\s*(\d+)\s+(\d+)\s+(\d+)\s+\S+\s*$", line)
+        if m:
+            s, e, n = map(int, m.groups())
+            regs.append((s, e, n * ss))
+    return sorted(regs, key=lambda r: -r[2])
+
+
+def esp_free(path):
+    """Free bytes on an EFI partition (mounted read-only for a moment if needed)."""
+    for p in lsblk(path):
+        for mp in p.get("mountpoints") or []:
+            if mp:
+                st = os.statvfs(mp); return st.f_bavail * st.f_frsize
+    d = tempfile.mkdtemp(prefix="luna-esp-")
+    try:
+        if subprocess.run(["mount", "-o", "ro", path, d], capture_output=True).returncode:
+            return 0
+        st = os.statvfs(d); free = st.f_bavail * st.f_frsize
+        subprocess.run(["umount", d], capture_output=True)
+        return free
+    finally:
+        os.rmdir(d)
+
+
+def shrink_info(p):
+    """How much a Windows partition can give to LUNA: (dict(part, size, used, max), "") or (None, reason)."""
+    if p.get("fstype") == "BitLocker":
+        return None, ("Диск Windows зашифрован BitLocker — уменьшить его можно только в самой Windows: "
+                      "«Управление дисками» → «Сжать том»")
+    if any(p.get("mountpoints") or []):
+        return None, "Раздел Windows сейчас подключён"
+    r = subprocess.run(["ntfsresize", "--info", "--force", "--no-progress-bar", p["path"]], capture_output=True, text=True)
+    txt = r.stdout + r.stderr
+    m = re.search(r"You might resize at (\d+) bytes", txt)
+    if not m:
+        if re.search(r"hibernat|unsafe state|fast restart", txt, re.I):
+            return None, ("Windows не выключена полностью (быстрый запуск или гибернация). В Windows: "
+                          "Shift + «Завершение работы», или отключите быстрый запуск")
+        last = [l for l in txt.splitlines() if l.strip()]
+        return None, "Не удалось проверить раздел Windows" + (f": {last[-1].strip()}" if last else "")
+    used = int(m.group(1))
+    mx = (p["size"] - used - WIN_KEEP) // MIB * MIB
+    if mx < MIN_ROOT:
+        return None, f"В Windows мало свободного места: нужно хотя бы {(MIN_ROOT + WIN_KEEP) // GIB} ГБ"
+    return dict(part=p["path"], size=p["size"], used=used, max=mx), ""
+
+
+def targets():
+    bd = boot_disk()
+    disks = []
+    for d in lsblk():
+        if d["type"] != "disk" or d.get("ro") or d["size"] < MIN_ROOT or d["path"] == bd \
+                or re.match(r"/dev/(loop|zram|sr|ram)", d["path"]):
+            continue
+        parts = d.get("children") or []
+        esp = next((p for p in parts if (p.get("parttype") or "").lower() == ESP), None)
+        free = free_regions(d["path"]) if d.get("pttype") == "gpt" else []
+        big = free[0][2] if free else 0
+        info = dict(path=d["path"], model=(d.get("model") or "").strip() or "Диск", size=d["size"],
+                    tran=d.get("tran") or "", removable=bool(d.get("rm")), pttype=d.get("pttype") or "",
+                    windows=any(p.get("fstype") in ("ntfs", "BitLocker") for p in parts),
+                    parts=[dict(path=p["path"], size=p["size"], fstype=p.get("fstype") or "",
+                                label=p.get("label") or p.get("partlabel") or "") for p in parts],
+                    free=big, esp=esp["path"] if esp else None, esp_free=0, can_free=False, why="",
+                    shrink=None, shrink_why="")
+        if d.get("pttype") != "gpt":
+            info["why"] = info["shrink_why"] = "Не GPT-разметка"
+        elif not esp:
+            info["why"] = info["shrink_why"] = "На диске нет раздела EFI"
+        else:
+            info["esp_free"] = esp_free(esp["path"])
+            esp_ok = info["esp_free"] >= MIN_ESP_FREE
+            if big < MIN_ROOT:
+                info["why"] = "Свободного места меньше 24 ГБ (20 ГБ системе и 4 ГБ восстановлению)"
+            elif not esp_ok:
+                info["why"] = "На разделе EFI меньше 120 МБ свободно"
+            else:
+                info["can_free"] = True
+            # the biggest Windows partition can be made smaller to make room
+            wins = sorted((p for p in parts if p.get("fstype") in ("ntfs", "BitLocker") and p["size"] >= MIN_ROOT),
+                          key=lambda p: -p["size"])
+            if wins:
+                info["shrink"], info["shrink_why"] = shrink_info(wins[0])
+                if info["shrink"] and not esp_ok:
+                    info["shrink"], info["shrink_why"] = None, "На разделе EFI меньше 120 МБ свободно"
+                if info["shrink"]:
+                    info["shrink"]["label"] = wins[0].get("label") or "Windows"
+        disks.append(info)
+    return dict(disks=disks, efi=os.path.isdir("/sys/firmware/efi"), live=os.path.isdir(SRC))
+
+
+def partitions(dev):
+    return {p["path"] for d in lsblk(dev) for p in d.get("children") or []}
+
+
+def settle(dev):
+    run("partx", "-u", dev, check=False); run("udevadm", "settle", check=False)
+
+
+def shrink_windows(dev, part, newsize):
+    """NTFS first (ntfsresize moves data out of the end), then the partition entry to the same size —
+    same start, type, GUID and name, so Windows boots as before (it runs chkdsk once, that is expected)."""
+    newsize = newsize // MIB * MIB
+    ss = run("blockdev", "--getss", dev, check=False, dry_ok=True).strip()
+    ss = int(ss) if ss.isdigit() else 512
+    num = open(f"/sys/class/block/{os.path.basename(part)}/partition").read().strip() if not DRY else "?"
+    run("ntfsresize", "--no-action", "--force", "--no-progress-bar", "--size", str(newsize), part)
+    if DRY:
+        out(f"LOG $ ntfsresize --force --size {newsize} {part}")
+    else:
+        p = subprocess.Popen(["ntfsresize", "--force", "--size", str(newsize), part], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        p.stdin.write(b"y\n"); p.stdin.close()
+        buf, last, tail = b"", -1, []
+        while True:
+            ch = p.stdout.read(256)
+            if not ch:
+                break
+            buf += ch
+            *chunks, buf = re.split(rb"[\r\n]", buf)
+            for c in chunks:
+                c = c.decode(errors="replace").strip()
+                m = re.match(r"(\d+)(?:\.\d+)? percent completed", c)
+                if m and int(m.group(1)) != last:
+                    last = int(m.group(1)); out(f"PCT {last}")
+                elif c and not m:
+                    tail = (tail + [c])[-6:]
+        if p.wait():
+            for l in tail:
+                out("LOG " + l)
+            raise Fail("ntfsresize не смог уменьшить раздел Windows (сам раздел не изменён)")
+    run("sfdisk", "--no-reread", "--no-tell-kernel", "-N", num, dev, input=f", {newsize // ss}\n")
+    settle(dev)
+    if not DRY:
+        got = int(run("blockdev", "--getsize64", part).strip())
+        if got != newsize:
+            raise Fail(f"Раздел Windows получил размер {got}, а не {newsize}")
+        run("ntfsresize", "--info", "--force", "--no-progress-bar", part)   # the file system still checks out
+
+
+def copy_system():
+    """rsync the pristine live image (not the running overlay) with progress."""
+    cmd = ["rsync", "-aHAX", "--numeric-ids", "--no-inc-recursive", "--info=progress2",
+           "--exclude=/boot/*", SRC + "/", MNT + "/"]
+    if DRY:
+        out("LOG $ " + " ".join(cmd)); return
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    buf, last = b"", -1
+    while True:
+        ch = p.stdout.read(256)
+        if not ch:
+            break
+        buf += ch
+        *chunks, buf = re.split(rb"[\r\n]", buf)
+        for c in chunks:
+            m = re.search(rb"\s(\d{1,3})%", c)
+            if m and int(m.group(1)) != last:
+                last = int(m.group(1)); out(f"PCT {last}")
+    if p.wait():
+        raise Fail("rsync: " + p.stderr.read().decode(errors="replace").strip()[-400:])
+
+
+POST = r"""#!/bin/bash
+# runs inside the new system (arch-chroot); DUAL=1 when Windows shares the disk
+set -euo pipefail
+cd /
+# live-only parts of the ISO
+rm -f etc/mkinitcpio.conf.d/archiso.conf etc/ssh/sshd_config.d/10-archiso.conf etc/sudoers.d/luna-live \
+      etc/systemd/journald.conf.d/volatile-storage.conf etc/systemd/logind.conf.d/do-not-suspend.conf \
+      etc/systemd/resolved.conf.d/archiso.conf etc/motd root/.automated_script.sh root/.zlogin \
+      etc/systemd/system/ldconfig.service \
+      usr/local/bin/choose-mirror usr/local/bin/livecd-sound usr/local/bin/Installation_guide usr/local/bin/luna-live-user
+rm -rf usr/local/share/livecd-sound
+for u in choose-mirror.service pacman-init.service livecd-alsa-unmuter.service livecd-talk.service \
+         luna-live-user.service etc-pacman.d-gnupg.mount; do
+    find etc/systemd/system -name "$u" -delete
+    rm -rf "etc/systemd/system/$u.d"
+done
+# greetd: no automatic live sign-in; the first boot opens LUNA setup (greetd-start)
+sed -i '/^# live ISO/d; /^\[initial_session\]/,$d' etc/greetd/luna.toml
+if [ "${KEEP_USERS:-0}" != 1 ]; then   # recovery "reset" keeps the profiles: no first-boot setup then
+install -m 0440 /dev/stdin etc/sudoers.d/luna-oobe <<'EOF'
+# first boot only: LUNA setup (as the greeter user) creates the first profile; removed after that
+greeter ALL=(root) NOPASSWD: /usr/local/lib/luna/luna-setup-apply
+EOF
+install -d etc/dbus-1/system.d
+cat > etc/dbus-1/system.d/luna-oobe.conf <<'EOF'
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-BUS Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<!-- first boot only: Wi-Fi in LUNA setup (as the greeter user); removed after setup -->
+<busconfig>
+  <policy user="greeter"><allow send_destination="net.connman.iwd"/></policy>
+</busconfig>
+EOF
+rm -f var/lib/luna/oobe-done
+printf 'uninitialized\n' > etc/machine-id
+fi
+
+pacman-key --init >/dev/null 2>&1
+pacman-key --populate archlinux >/dev/null 2>&1
+
+# kernel + initramfs on the EFI partition (/boot)
+kdir=$(dirname "$(ls usr/lib/modules/*/vmlinuz | head -n1)")
+pkgbase=$(cat "$kdir/pkgbase")
+install -m 0644 "$kdir/vmlinuz" "boot/vmlinuz-$pkgbase"
+cat > "etc/mkinitcpio.d/$pkgbase.preset" <<EOF
+# LUNA: one image (the EFI partition may be shared with Windows and small)
+ALL_kver="/boot/vmlinuz-$pkgbase"
+PRESETS=('default')
+default_image="/boot/initramfs-$pkgbase.img"
+EOF
+cat > etc/mkinitcpio.conf.d/luna.conf <<'EOF'
+HOOKS=(base systemd plymouth autodetect microcode modconf kms keyboard sd-vconsole block filesystems fsck)
+COMPRESSION="zstd"
+EOF
+[ -f etc/vconsole.conf ] || printf 'KEYMAP=us\nFONT=cyr-sun16\n' > etc/vconsole.conf
+mkinitcpio -p "$pkgbase"
+
+# systemd-boot: also lists Windows Boot Manager found on the same EFI partition
+bootctl install --esp-path=/boot || bootctl install --esp-path=/boot --no-variables
+install -d boot/loader/entries
+printf 'default luna.conf\ntimeout 5\nconsole-mode keep\neditor no\n' > boot/loader/loader.conf
+cat > boot/loader/entries/luna.conf <<EOF
+title   LUNA Linux
+linux   /vmlinuz-$pkgbase
+initrd  /initramfs-$pkgbase.img
+options root=UUID=$ROOT_UUID $CMDLINE
+EOF
+
+# Secure Boot: \EFI\luna\shimx64.efi (signed by Microsoft) -> systemd-boot -> kernel, the last two
+# signed with this computer's own key. The key is enrolled in MOK once: on the next start MokManager
+# asks to confirm it (password "luna"). With Secure Boot off the same chain simply boots.
+if [ -f usr/lib/luna/secureboot/shimx64.efi ]; then
+    sb=etc/luna/secureboot
+    if [ ! -s $sb/MOK.key ]; then
+        install -d -m 0700 $sb
+        ( umask 077
+          openssl req -new -x509 -newkey rsa:2048 -nodes -sha256 -days 36500 \
+              -subj "/CN=LUNA Linux Secure Boot key $(head -c4 /dev/urandom | od -An -tx1 | tr -d ' \n')/" \
+              -keyout $sb/MOK.key -out $sb/MOK.crt 2>/dev/null )
+        openssl x509 -in $sb/MOK.crt -outform DER -out $sb/MOK.cer
+    fi
+    /usr/local/lib/luna/luna-sbsign || echo "luna-sbsign failed: only boots with Secure Boot off"
+    # (in a || list a failing step just moves on: this part must not stop the installation)
+    if [ -d sys/firmware/efi/efivars ] && [ -f boot/EFI/luna/shimx64.efi ]; then (
+        # boot entry "LUNA" first in the boot order (replaces older ones)
+        src=$(findmnt -no SOURCE /boot)
+        part=$(cat "/sys/class/block/${src##*/}/partition")
+        disk=/dev/$(lsblk -no PKNAME "$src" | head -n1)
+        for b in $(efibootmgr | awk '$2 == "LUNA" { print substr($1, 5, 4) }'); do
+            efibootmgr -q -b "$b" -B || true
+        done
+        efibootmgr -q --create --disk "$disk" --part "$part" --label LUNA --loader '\EFI\luna\shimx64.efi' \
+            || echo "efibootmgr: could not add the LUNA boot entry"
+        if ! mokutil --test-key $sb/MOK.cer 2>/dev/null | grep -q 'already enrolled'; then
+            mokutil --generate-hash=luna > root/luna-mok.hash
+            mokutil --hash-file root/luna-mok.hash --import $sb/MOK.cer || echo "mokutil: could not request key enrollment"
+            rm -f root/luna-mok.hash
+        fi
+    ) || echo "Secure Boot: boot entry or key enrollment incomplete"; fi
+fi
+
+# Windows keeps the hardware clock in local time; agree with it so the clock doesn't jump
+[ "${DUAL:-0}" = 1 ] && printf '0.0 0 0.0\n0\nLOCAL\n' > etc/adjtime
+systemctl enable fstrim.timer >/dev/null 2>&1 || true
+"""
+
+
+def install(mode, dev, size=0):
+    t = targets()
+    disk = next((d for d in t["disks"] if d["path"] == dev), None)
+    if not disk:
+        raise Fail(f"{dev}: не подходит для установки")
+    if not t["efi"] and not DRY:
+        raise Fail("Компьютер загружен не в режиме UEFI — LUNA ставится только на UEFI")
+    if not t["live"] and not DRY:
+        raise Fail("Установка возможна только из live-системы LUNA")
+    if mode == "free" and not disk["can_free"]:
+        raise Fail(disk["why"] or "Нет места для LUNA")
+    sh = disk["shrink"]
+    if mode == "shrink":
+        if not sh:
+            raise Fail(disk["shrink_why"] or "Раздел Windows нельзя уменьшить")
+        size = size // MIB * MIB
+        if not MIN_ROOT <= size <= sh["max"]:
+            raise Fail(f"LUNA можно дать от {MIN_ROOT // GIB} до {sh['max'] // GIB} ГБ")
+    n = 7
+    dual = 1 if disk["windows"] and mode in ("free", "shrink") else 0
+
+    run("umount", "-R", MNT, check=False, dry_ok=False) if os.path.ismount(MNT) else None
+    if mode == "shrink":
+        out(f"STEP 1 {n} Уменьшаю раздел Windows — может занять несколько минут")
+        shrink_windows(dev, sh["part"], sh["size"] - size)
+        mode = "free"
+    out(f"STEP 1 {n} Размечаю диск")
+    if mode == "free":
+        regs = free_regions(dev) or ([(0, 0, 0)] if DRY else [])
+        if not regs:
+            raise Fail("На диске не нашлось свободного места")
+        s, e, _ = regs[0]
+        ss = run("blockdev", "--getss", dev, check=False, dry_ok=True).strip()
+        ss = int(ss) if ss.isdigit() else 512
+        before = partitions(dev)
+        # recovery (XBOOTLDR, read by systemd-boot) at the start of the free space, LUNA after it
+        run("sgdisk", "-n", f"0:{s}:+{RECOV // 1024 ** 2}M", "-t", "0:ea00", "-c", "0:LUNA_RECOVERY", dev)
+        run("sgdisk", "-n", f"0:{s + RECOV // ss}:{e}", "-t", "0:8304", "-c", "0:LUNA", dev)
+        settle(dev)
+        new = {p["path"]: (p.get("partlabel") or "") for d in lsblk(dev) for p in d.get("children") or []
+               if p["path"] not in before} if not DRY else {}
+        rec = next((p for p, l in new.items() if l == "LUNA_RECOVERY"), dev + "?")
+        root = next((p for p, l in new.items() if l == "LUNA"), dev + "?")
+        if not DRY and "?" in rec + root:
+            raise Fail("Не удалось создать разделы")
+        esp = disk["esp"]
+    else:
+        run("wipefs", "-af", dev)
+        run("sgdisk", "--zap-all", dev, check=False)
+        run("sgdisk", "-n", "1:0:+512M", "-t", "1:ef00", "-c", "1:EFI",
+            "-n", f"2:0:+{RECOV // 1024 ** 2}M", "-t", "2:ea00", "-c", "2:LUNA_RECOVERY",
+            "-n", "3:0:0", "-t", "3:8304", "-c", "3:LUNA", dev)
+        settle(dev)
+        parts = sorted(partitions(dev), key=lambda p: int(re.search(r"(\d+)$", p).group(1))) if not DRY else []
+        if len(parts) < 3 and not DRY:
+            raise Fail("Не удалось разметить диск")
+        esp, rec, root = parts[:3] if parts else (dev + "1", dev + "2", dev + "3")
+        run("mkfs.fat", "-F", "32", "-n", "EFI", esp)
+
+    out(f"STEP 2 {n} Форматирую разделы")
+    run("mkfs.ext4", "-F", "-q", "-L", "LUNA", root)
+    run("mkfs.fat", "-F", "32", "-n", "LUNA_RECOV", rec)
+
+    out(f"STEP 3 {n} Подключаю разделы")
+    if not DRY:
+        os.makedirs(MNT, exist_ok=True)
+    run("mount", root, MNT)
+    if not DRY:
+        os.makedirs(MNT + "/boot", exist_ok=True)
+    run("mount", "-o", "umask=0077", esp, MNT + "/boot")
+
+    out(f"STEP 4 {n} Копирую систему")
+    copy_system()
+
+    out(f"STEP 5 {n} Настраиваю систему и загрузчик")
+    if DRY:
+        out("LOG (arch-chroot: убрать live-части, initramfs, systemd-boot, первая настройка)")
+    else:
+        with open(MNT + "/etc/fstab", "w") as f:
+            f.write("# LUNA\n" + run("genfstab", "-U", MNT))
+        uuid = run("blkid", "-s", "UUID", "-o", "value", root).strip()
+        with open(MNT + "/root/luna-post.sh", "w") as f:
+            f.write(POST)
+        env = dict(os.environ, ROOT_UUID=uuid, CMDLINE=CMDLINE, DUAL=str(dual), LC_ALL="C.UTF-8")
+        r = subprocess.run(["arch-chroot", MNT, "bash", "/root/luna-post.sh"], capture_output=True, text=True, env=env)
+        os.remove(MNT + "/root/luna-post.sh")
+        for line in (r.stdout + r.stderr).splitlines()[-15:]:
+            out("LOG " + line)
+        if r.returncode:
+            raise Fail("Настройка системы не удалась (см. журнал выше)")
+
+    out(f"STEP 6 {n} Создаю среду восстановления")
+    make_recovery(rec)
+
+    out(f"STEP 7 {n} Завершаю")
+    run("sync")
+    run("umount", "-R", MNT)
+    out("DONE")
+
+
+def make_recovery(rec):
+    """Recovery partition = XBOOTLDR: systemd-boot reads its entry from there and boots the live
+    image (kernel, initramfs, airootfs.sfs copied from the medium) with luna.recovery, which opens
+    «Восстановление LUNA» instead of the desktop."""
+    if DRY:
+        out("LOG (копия образа и пункт «LUNA — восстановление» в меню загрузки)"); return
+    rmnt = "/mnt/luna-install-recovery"
+    media = None
+    os.makedirs(rmnt, exist_ok=True)
+    run("mount", rec, rmnt)
+    try:
+        arch = "x86_64"
+        src = BOOTMNT
+        if not os.path.exists(f"{src}/{arch}/airootfs.sfs"):
+            # copytoram: the live system copied itself to RAM and let go of the medium -> mount it again
+            media = mount_media()
+            src = f"{media}/luna"
+        files = [(f"{src}/{arch}/airootfs.sfs", f"{rmnt}/luna/{arch}/airootfs.sfs"),
+                 (f"{src}/boot/{arch}/vmlinuz-linux-zen", f"{rmnt}/luna-recovery/vmlinuz-linux-zen"),
+                 (f"{src}/boot/{arch}/initramfs-linux-zen.img", f"{rmnt}/luna-recovery/initramfs-linux-zen.img")]
+        for sig in ("airootfs.sha512", "airootfs.sfs.sig"):
+            if os.path.exists(f"{src}/{arch}/{sig}"):
+                files.append((f"{src}/{arch}/{sig}", f"{rmnt}/luna/{arch}/{sig}"))
+        total = sum(os.path.getsize(a) for a, _ in files) or 1
+        done, last = 0, -1
+        for src, dst in files:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(src, "rb") as fi, open(dst, "wb") as fo:
+                while True:
+                    b = fi.read(8 * 1024 ** 2)
+                    if not b:
+                        break
+                    fo.write(b); done += len(b)
+                    pct = done * 100 // total
+                    if pct != last:
+                        last = pct; out(f"PCT {pct}")
+        uuid = run("blkid", "-s", "UUID", "-o", "value", rec).strip()
+        os.makedirs(f"{rmnt}/loader/entries", exist_ok=True)
+        with open(f"{rmnt}/loader/entries/luna-recovery.conf", "w") as f:
+            f.write("title    LUNA — восстановление\nsort-key zz-luna-recovery\n"
+                    "linux    /luna-recovery/vmlinuz-linux-zen\ninitrd   /luna-recovery/initramfs-linux-zen.img\n"
+                    f"options  archisobasedir=luna archisodevice=/dev/disk/by-uuid/{uuid} luna.recovery {CMDLINE.replace('rw ', '')}\n")
+    finally:
+        run("sync", check=False)
+        run("umount", rmnt, check=False)
+        if media:
+            run("umount", media, check=False)
+
+
+def mount_media():
+    """Mount the LUNA medium read-only (for when /run/archiso/bootmnt is gone after copytoram).
+    archiso boots with archisosearchuuid=<ISO 9660 UUID>; that is the medium's by-uuid name."""
+    cmd = open("/proc/cmdline").read().split()
+    opt = dict(a.split("=", 1) for a in cmd if "=" in a)
+    cands = []
+    if "archisodevice" in opt:
+        cands.append(opt["archisodevice"])
+    if "archisosearchuuid" in opt:
+        cands.append("/dev/disk/by-uuid/" + opt["archisosearchuuid"])
+    if "archisolabel" in opt:
+        cands.append("/dev/disk/by-label/" + opt["archisolabel"])
+    d = "/mnt/luna-install-media"
+    os.makedirs(d, exist_ok=True)
+    for dev in cands:
+        if os.path.exists(dev) and subprocess.run(["mount", "-o", "ro", dev, d], capture_output=True).returncode == 0:
+            if os.path.exists(f"{d}/luna/x86_64/airootfs.sfs"):
+                return d
+            subprocess.run(["umount", d], capture_output=True)
+    raise Fail("Не нашёл флешку LUNA для среды восстановления — вставьте её и повторите")
+
+
+def main():
+    a = [x for x in sys.argv[1:] if x != "--dry-run"]
+    if os.geteuid() != 0 and not DRY:
+        out("ERROR нужны права root"); return 1
+    if a[:1] == ["list"]:
+        out(json.dumps(targets(), ensure_ascii=False)); return 0
+    if (len(a) == 3 and a[0] == "install" and a[1] in ("free", "whole")) or \
+            (len(a) == 4 and a[:2] == ["install", "shrink"] and a[3].isdigit()):
+        try:
+            install(a[1], a[2], int(a[3]) if len(a) == 4 else 0); return 0
+        except Fail as e:
+            out(f"ERROR {e}")
+        except Exception as e:
+            out(f"ERROR {type(e).__name__}: {e}")
+        if not DRY:
+            subprocess.run(["umount", "-R", MNT], capture_output=True)
+        return 1
+    print(__doc__.strip(), file=sys.stderr); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

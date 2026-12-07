@@ -7,7 +7,7 @@ Windows 11 Settings structure (navigation on the left, search, a home page with 
 rows with a control on the right) in the LUNA style. It drives the existing tools rather than
 duplicating them: `luna theme|perf|sound`, ~/.config/luna/luna.conf, wpctl, brightnessctl,
 iwctl, bluetoothctl, powerprofilesctl, timedatectl/localectl/hostnamectl (polkit asks for the
-password), xdg mime defaults via Gio, checkupdates.
+password), xdg mime defaults via Gio, luna-update (LUNA from GitHub + Arch packages).
 """
 import datetime, json, os, pwd, re, grp, shlex, shutil, socket, subprocess, sys, threading, time
 
@@ -71,7 +71,8 @@ SEARCH = [
     ("time", "Язык системы", "русский английский украинский локаль"),
     ("time", "Раскладки клавиатуры", "клавиатура язык ввода eng рус"),
     ("drivers", "Драйверы", "видеокарта nvidia amd intel wi-fi звук принтер отпечаток bluetooth прошивка bios микрокод"),
-    ("updates", "Обновления", "pacman обновить пакеты"),
+    ("updates", "Обновления", "pacman обновить пакеты github версия luna перезагрузка"),
+    ("updates", "Восстановление", "среда восстановления откат загрузка пароль сброс особые варианты загрузки"),
     ("about", "О системе", "процессор память видеокарта ядро версия имя устройства"),
     ("about", "Имя устройства", "переименовать компьютер hostname"),
 ]
@@ -1349,39 +1350,147 @@ tooltip label { color: @on_surface; }
                 box.show_all()
             bg(lambda: sh([helper, "scan"], 40), done)
 
-        # ── Обновления ──
+        # ── Обновления (luna-update: LUNA с GitHub + пакеты Arch) ──
         def page_updates(self):
             self.new_page("Обновления")
             last = ""
             for line in reversed(read("/var/log/pacman.log").splitlines()[-4000:]):
                 if "starting full system upgrade" in line:
                     last = line[1:17].replace("T", " "); break
-            status = row(G["update"], "Проверяю обновления…", f"Последнее обновление: {last}" if last else "")
-            btn = B("Обновить всё", None, ("accent",), lambda: terminal(
-                "echo 'Обновление LUNA (pacman). Потребуется пароль.'; sudo pacman -Syu; echo; echo 'Готово — окно можно закрыть.'"))
-            btn.set_sensitive(False)
-            self.put(group(status, row(G["rocket"], "Установить обновления", "Откроется терминал, потребуется пароль", btn)))
-            lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.put(lst)
-            if not shutil.which("checkupdates"):
-                status.sub.set_text("Для проверки нужен пакет pacman-contrib"); btn.set_sensitive(True); return
+            live = os.path.isdir("/run/archiso")
+            status = row(G["update"], "Проверяю обновления…", "LUNA на GitHub и пакеты Arch",
+                         B("Проверить", None, ("pill",), lambda: self.show("updates")))
+            go = B("Установить и перезагрузить", None, ("accent",), lambda: start(True))
+            only = B("Только установить", None, ("pill",), lambda: start(False))
+            for b in (go, only):
+                b.set_sensitive(False)
+            acts = Gtk.Box(spacing=8); acts.pack_start(only, False, False, 0); acts.pack_start(go, False, False, 0)
+            how = ("Live-режим: обновления действуют до перезагрузки" if live else
+                   "Потребуется пароль администратора. После перезагрузки LUNA сразу откроет рабочий стол")
+            self.put(group(status, row(G["rocket"], "Установить обновления", how, acts)))
+            if last:
+                status.sub.set_text(f"Последнее обновление: {last}")
 
-            def done(out):
-                if isinstance(out, Exception):
-                    return
-                pk = [l for l in out.splitlines() if l.strip()]
-                status.title.set_text(
-                    "Система обновлена" if not pk else f"Доступно: {plural(len(pk), 'обновление', 'обновления', 'обновлений')}")
-                btn.set_sensitive(bool(pk))
+            prog = Gtk.ProgressBar(); pl = L("", ("t",)); pd = L("", ("muted",), 0.0, True)
+            pbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            for w in (pl, prog, pd):
+                pbox.pack_start(w, False, False, 0)
+            pgroup = group(css(pbox, "row")); pgroup.set_no_show_all(True); self.put(pgroup)
+            lst = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); self.put(lst)
+
+            # recovery, like Windows "Особые варианты загрузки"
+            if live:
+                rec = row(G["reboot"], "Восстановление LUNA", "Починить установленную на диск LUNA",
+                          B("Открыть", None, ("pill",), lambda: spawn(["luna-recovery"])))
+            else:
+                rec = row(G["reboot"], "Особые варианты загрузки",
+                          "Перезагрузить в среду восстановления: исправить загрузку, откатить обновление, сбросить пароль",
+                          B("Перезагрузить сейчас", None, ("pill",), lambda: self.polkit(
+                              ["systemctl", "reboot", "--boot-loader-entry=luna-recovery.conf"], "Перезагрузка…", False)))
+            self.put(group(rec), "Восстановление")
+
+            def section(title, rows):
+                lst.pack_start(L(title, ("h2",)), False, False, 0)
+                lst.pack_start(group(*rows), False, False, 0)
+
+            def done(r):
+                if isinstance(r, Exception) or not isinstance(r, dict):
+                    status.title.set_text("Не удалось проверить обновления")
+                    status.sub.set_text(str(r)[:200] if isinstance(r, Exception) else "luna-update не ответил"); return
+                n = r.get("count", 0)
+                status.title.set_text("Система обновлена" if not n else
+                                      f"Доступно: {plural(n, 'обновление', 'обновления', 'обновлений')}")
+                for b in (go, only):
+                    b.set_sensitive(bool(n))
+                rel, inst = r.get("release"), r.get("installed")
+                rows = []
+                if r.get("luna_update") and rel:
+                    rows.append(row(G["star"], f"Новая версия LUNA {rel['version']}",
+                                    f"Сейчас: {inst or 'без пакета luna-core'} · вышла {rel['date']}"))
+                else:
+                    rows.append(row(G["check"], "LUNA обновлена", f"Версия {inst}" if inst else "Версия неизвестна"))
+                if rel and rel.get("notes"):
+                    notes = "\n".join(rel["notes"].splitlines()[:14])
+                    rows.append(row(None, "Что нового" if r.get("luna_update") else f"В версии {rel['version']}", notes))
+                if rel:
+                    rows.append(row(G["ext"], "Открыть на GitHub", rel["url"], cb=lambda u=rel["url"]: spawn(["xdg-open", u])))
+                for e in r.get("errors", []):
+                    rows.append(row(G["info"], e))
+                section("LUNA", rows)
+                pk = r.get("packages", [])
                 if pk:
-                    rows = []
-                    for l in pk[:60]:
-                        m = re.match(r"(\S+) (\S+) -> (\S+)", l)
-                        rows.append(row(None, m.group(1), f"{m.group(2)} → {m.group(3)}") if m else row(None, l))
+                    prow = [row(None, p["name"], f"{p['old']} → {p['new']}") for p in pk[:60]]
                     if len(pk) > 60:
-                        rows.append(row(None, f"…и ещё {len(pk) - 60}"))
-                    lst.pack_start(L("Пакеты", ("h2",)), False, False, 0)
-                    lst.pack_start(group(*rows), False, False, 0); lst.show_all()
-            bg(lambda: sh("checkupdates 2>/dev/null", 90), done)
+                        prow.append(row(None, f"…и ещё {len(pk) - 60}"))
+                    section(f"Пакеты Arch · {len(pk)}", prow)
+                lst.show_all()
+
+            def check():
+                out = subprocess.run(["luna-update", "check", "--json"], capture_output=True, text=True, timeout=200).stdout
+                return json.loads(out)
+            bg(check, done)
+
+            STAGES = ((":: Synchronizing", "Обновляю списки пакетов…"), (":: Starting full system upgrade", "Ищу обновления…"),
+                      (":: Retrieving packages", "Скачиваю пакеты…"), ("downloading", "Скачиваю пакеты…"),
+                      ("checking keyring", "Проверяю пакеты…"), ("checking package integrity", "Проверяю пакеты…"),
+                      ("checking for file conflicts", "Проверяю пакеты…"), (":: Processing package changes", "Устанавливаю…"),
+                      (":: Running post-transaction hooks", "Завершаю установку…"), ("there is nothing to do", "Нечего обновлять"))
+            pulse = [None]
+
+            def ui(text=None, frac=None, detail=None):
+                if text is not None: pl.set_text(text)
+                if detail is not None: pd.set_text(detail)
+                if frac is None:
+                    if pulse[0] is None:
+                        pulse[0] = GLib.timeout_add(120, lambda: (prog.pulse(), True)[1])
+                else:
+                    if pulse[0] is not None:
+                        GLib.source_remove(pulse[0]); pulse[0] = None
+                    prog.set_fraction(frac)
+                return False
+
+            def start(reboot):
+                for b in (go, only):
+                    b.set_sensitive(False)
+                pgroup.set_no_show_all(False); pgroup.show_all()
+                ui("Жду подтверждения пароля…", None, "")
+                tail = []
+
+                def work():
+                    p = subprocess.Popen(["luna-update", "install"] + (["--reboot"] if reboot else []), stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+                    for line in p.stdout:
+                        line = line.rstrip()
+                        if not line:
+                            continue
+                        tail.append(line); del tail[:-12]
+                        m = re.match(r"\((\d+)/(\d+)\) (upgrading|installing|reinstalling|removing) (\S+)", line)
+                        if m:
+                            i, n = int(m.group(1)), int(m.group(2))
+                            GLib.idle_add(ui, f"Устанавливаю {i} из {n}", i / n, m.group(4)); continue
+                        if line.startswith("LUNA_REBOOT"):
+                            GLib.idle_add(ui, "Перезагружаю…", 1.0, "После перезагрузки откроется рабочий стол"); continue
+                        if line.startswith("LUNA_NOTE"):
+                            GLib.idle_add(ui, None, None, line.split(" ", 2)[-1]); continue
+                        for key, text in STAGES:
+                            if key in line:
+                                GLib.idle_add(ui, text, None, None); break
+                    return p.wait()
+
+                def finish(rc):
+                    rc = rc if isinstance(rc, int) else -1
+                    if rc == 0 and not reboot:
+                        ui("Обновления установлены", 1.0, "Часть изменений вступит в силу после перезагрузки")
+                        status.title.set_text("Система обновлена"); notify("Обновления установлены")
+                    elif rc == 0:
+                        ui("Перезагружаю…", 1.0, None)
+                    elif rc in (126, 127):
+                        ui("Отменено", 0.0, "Пароль администратора не подтверждён")
+                        for b in (go, only): b.set_sensitive(True)
+                    else:
+                        ui("Не удалось обновить", 0.0, "\n".join(tail[-6:]) + "\n\nПодробности: /var/log/luna-update.log")
+                        for b in (go, only): b.set_sensitive(True)
+                bg(work, finish)
 
         # ── О системе ──
         def page_about(self):

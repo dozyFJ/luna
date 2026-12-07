@@ -1,2 +1,9 @@
 work/
 out/
+repo/
+pkg/luna-core/src/
+pkg/luna-core/pkg/
+__pycache__/
+vmtest/
+secureboot/keys/
+secureboot/shim/

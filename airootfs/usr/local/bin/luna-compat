@@ -288,6 +288,22 @@ def command_for(a, target, msi=False):
     return ["wine"] + inner
 
 
+def windows_frames(a):
+    """Wine draws its own Windows-style title bar (with ✕) instead of asking the compositor:
+    Hyprland draws none, so without this Windows programs have no frame to close or drag.
+    Written into user.reg once (Wine reads it when the prefix starts)."""
+    pd = os.path.join(prefix_dir(a), "pfx") if os.path.isdir(os.path.join(prefix_dir(a), "pfx")) else prefix_dir(a)
+    reg = os.path.join(pd, "user.reg")
+    try:
+        text = open(reg, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return
+    if re.search(r'^\[Software\\\\Wine\\\\X11 Driver\][^\[]*"Decorated"=', text, re.M):
+        return
+    with open(reg, "a", encoding="utf-8") as f:
+        f.write('\n[Software\\\\Wine\\\\X11 Driver] %d\n"Decorated"="N"\n' % int(time.time()))
+
+
 def isolate_prefix(a):
     """Cut the prefix off from the home folder: no Z: drive, real folders instead of links to ~."""
     pd = os.path.join(prefix_dir(a), "pfx") if os.path.isdir(os.path.join(prefix_dir(a), "pfx")) else prefix_dir(a)
@@ -654,6 +670,7 @@ def gui(argv):
                     steps.append(("DXVK: DirectX 9/10/11 → Vulkan", ["winetricks", "-q", "--unattended", "dxvk"], 0.6, None))
                 if a.get("vkd3d") and vulkan_status()[0]:
                     steps.append(("VKD3D-Proton: DirectX 12 → Vulkan", ["winetricks", "-q", "--unattended", "vkd3d"], 0.7, None))
+        steps.append(("Рамки окон как в Windows", lambda: windows_frames(a), 0.8, None))
         return steps
 
     def after_install(a, before, parent):

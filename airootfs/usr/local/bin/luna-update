@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""luna-update — LUNA updates: LUNA itself from GitHub, everything else from Arch.
+
+  luna-update check [--json]     what's new (LUNA release on GitHub + Arch packages)
+  luna-update install [--reboot] install all updates (asks for the admin password);
+                                 --reboot: then restart and sign straight back in
+
+LUNA's own files are the luna-core package, published by GitHub Actions as the [luna]
+pacman repo in the releases of github.com/dozyFJ/luna, so one `pacman -Syu` updates both.
+The privileged half is /usr/local/lib/luna/luna-update-root (via sudo or pkexec).
+Set REPO=owner/name in /etc/luna/update.conf to follow another repository.
+"""
+import json, os, re, shutil, subprocess, sys, urllib.error, urllib.request
+
+PKG = "luna-core"
+ROOT = "/usr/local/lib/luna/luna-update-root"
+REPO = "dozyFJ/luna"
+try:
+    m = re.search(r"^REPO=\s*([\w.-]+/[\w.-]+)\s*$", open("/etc/luna/update.conf").read(), re.M)
+    REPO = m.group(1) if m else REPO
+except OSError:
+    pass
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def run(cmd, timeout=30):
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def installed():
+    r = run(["pacman", "-Q", PKG])
+    return r.stdout.split()[1] if r.returncode == 0 else None
+
+
+def has_repo():
+    try:
+        return "luna" in run(["pacman-conf", "--repo-list"]).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def newer(a, b):
+    """a newer than b (pacman version rules)."""
+    try:
+        return int(run(["vercmp", a, b]).stdout.strip() or 0) > 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return a != b
+
+
+def release():
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "luna-update"})
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None, "На GitHub пока нет ни одного выпуска LUNA"
+        return None, f"GitHub ответил ошибкой {e.code}"
+    except (OSError, ValueError) as e:
+        return None, f"Нет связи с GitHub ({getattr(e, 'reason', e)})"
+    tag = d.get("tag_name") or ""
+    return dict(version=re.sub(r"^v", "", tag), tag=tag, name=d.get("name") or tag,
+                notes=(d.get("body") or "").strip(), url=d.get("html_url") or f"https://github.com/{REPO}/releases",
+                date=(d.get("published_at") or "")[:10]), None
+
+
+def packages():
+    if not shutil.which("checkupdates"):
+        raise RuntimeError("Для проверки нужен пакет pacman-contrib")
+    r = run(["checkupdates"], timeout=150)
+    if r.returncode == 2:
+        return []
+    if r.returncode != 0:
+        msg = ANSI.sub("", r.stderr).strip().splitlines()
+        raise RuntimeError(msg[-1] if msg else "Не удалось проверить пакеты (нет интернета?)")
+    out = []
+    for line in ANSI.sub("", r.stdout).splitlines():
+        m = re.match(r"(\S+) (\S+) -> (\S+)", line.strip())
+        if m:
+            out.append(dict(name=m.group(1), old=m.group(2), new=m.group(3)))
+    return out
+
+
+def check():
+    res = dict(repo=REPO, installed=installed(), managed=has_repo(), release=None,
+               luna_update=False, packages=[], errors=[], live=os.path.isdir("/run/archiso"))
+    rel, err = release()
+    res["release"] = rel
+    if err:
+        res["errors"].append(err)
+    try:
+        pk = packages()
+        res["luna_update"] = any(p["name"] == PKG for p in pk)
+        res["packages"] = [p for p in pk if p["name"] != PKG]
+    except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+        res["errors"].append(str(e))
+    if rel and rel["version"] and (res["installed"] is None or newer(rel["version"], res["installed"])):
+        res["luna_update"] = True
+    if res["luna_update"] and not res["managed"]:
+        res["errors"].append("В этой системе нет репозитория [luna]: обновить LUNA можно, только поставив новый образ")
+    res["count"] = len(res["packages"]) + (1 if res["luna_update"] and res["managed"] else 0)
+    return res
+
+
+def install(reboot):
+    args = [ROOT, "install"] + (["--reboot"] if reboot else [])
+    sys.stdout.flush()
+    if os.geteuid() == 0:
+        os.execv(ROOT, args)
+    if shutil.which("sudo") and run(["sudo", "-n", "true"]).returncode == 0:
+        rc = subprocess.call(["sudo", "-n"] + args)     # live user: no password
+    else:
+        rc = subprocess.call(["pkexec"] + args)         # polkit asks for the admin password
+    if rc == 0 and shutil.which("luna"):
+        subprocess.call(["luna", "skel-sync", "--reload"])   # new bar / Hyprland config right away
+    return rc
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip()); return 0
+    if a[0] == "check":
+        r = check()
+        if "--json" in a:
+            print(json.dumps(r, ensure_ascii=False)); return 0
+        rel = r["release"]
+        print(f"LUNA: установлена {r['installed'] or '— (без пакета luna-core)'}"
+              + (f", на GitHub {rel['version']} ({rel['date']})" if rel else ""))
+        if r["luna_update"]:
+            print("  → доступна новая версия LUNA")
+        print(f"Пакеты Arch: {len(r['packages'])} обновлений")
+        for p in r["packages"]:
+            print(f"  {p['name']} {p['old']} -> {p['new']}")
+        for e in r["errors"]:
+            print(f"! {e}", file=sys.stderr)
+        return 0
+    if a[0] == "install":
+        return install("--reboot" in a)
+    print(__doc__.strip(), file=sys.stderr); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

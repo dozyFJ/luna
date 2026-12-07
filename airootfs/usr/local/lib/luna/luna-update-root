@@ -1,0 +1,56 @@
+#!/bin/bash
+# luna-update-root — the privileged half of luna-update (run through sudo or pkexec).
+#   luna-update-root install [--reboot]
+# Full upgrade (Arch + the [luna] repo with luna-core). pacman writes to the log and the
+# caller only follows that log, so closing the Settings window never stops pacman halfway.
+# --reboot: after a good upgrade, restart; greetd-start then signs the user who asked
+# straight in, once (the flag is root-only and removed on use).
+# All in one function: bash reads it whole, so pacman may replace this file while it runs.
+main() {
+    set -uo pipefail
+    trap '' PIPE HUP INT
+    [[ $EUID == 0 ]] || { echo "luna-update-root: нужны права root" >&2; return 1; }
+    [[ ${1:-} == install ]] || { echo "usage: luna-update-root install [--reboot]" >&2; return 2; }
+    local reboot=0; [[ ${2:-} == --reboot ]] && reboot=1
+
+    local uid=${PKEXEC_UID:-${SUDO_UID:-}} user=
+    [[ $uid =~ ^[0-9]+$ ]] && (( uid >= 1000 )) && user=$(getent passwd "$uid" | cut -d: -f1)
+
+    exec 9>/run/luna-update.lock
+    flock -n 9 || { echo "Обновление уже идёт"; return 3; }
+    if [[ -e /var/lib/pacman/db.lck ]] && pgrep -x pacman >/dev/null; then
+        echo "Сейчас работает другой pacman — дождитесь его окончания"; return 3
+    fi
+
+    local log=/var/log/luna-update.log
+    printf '\n== %s LUNA update (%s)\n' "$(date '+%F %T')" "${user:-root}" >>"$log"
+    tail -n0 -F "$log" 2>/dev/null & local tailpid=$!
+    sleep 0.2
+    [[ -d /run/archiso ]] && echo "LUNA_NOTE live: изменения пропадут после перезагрузки" >>"$log"
+
+    export LC_ALL=C.UTF-8
+    local rc=0
+    rm -f /var/lib/pacman/db.lck 2>/dev/null   # stale lock only: a live pacman was ruled out above
+    # keyring first: the usual cause of "invalid or corrupted package" on older systems
+    pacman -Sy --needed --noconfirm --noprogressbar archlinux-keyring >>"$log" 2>&1 || rc=$?
+    (( rc == 0 )) && { pacman -Su --noconfirm --noprogressbar >>"$log" 2>&1 || rc=$?; }
+    sync
+
+    if (( rc != 0 )); then
+        echo "LUNA_FAILED $rc" >>"$log"; sleep 0.5; kill "$tailpid" 2>/dev/null; return "$rc"
+    fi
+    echo "LUNA_DONE" >>"$log"
+    if (( reboot )); then
+        if [[ -n $user ]]; then
+            install -d -m 0755 /var/lib/luna
+            ( umask 077; printf '%s\n' "$user" >/var/lib/luna/autologin-once )
+        fi
+        echo "LUNA_REBOOT" >>"$log"; sleep 2
+        kill "$tailpid" 2>/dev/null
+        systemctl reboot
+        return 0
+    fi
+    sleep 0.5; kill "$tailpid" 2>/dev/null
+    return 0
+}
+main "$@"; exit $?

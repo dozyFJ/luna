@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""luna-recovery — «Восстановление LUNA»: repair an installed LUNA from the recovery environment.
+
+  luna-recovery          find LUNA on the disks and offer: fix boot, check disk, undo last update,
+                         reset a password, put LUNA back as installed (keeping files)
+  luna-recovery --demo   the screens with a made-up system, change nothing
+
+Opens by itself when the PC boots «LUNA — восстановление» (kernel option luna.recovery).
+The work is done by /usr/local/lib/luna/luna-recovery-root (sudo in the live session).
+"""
+import json, math, os, subprocess, sys, threading, time
+
+DEMO = "--demo" in sys.argv
+ROOT = "/usr/local/lib/luna/luna-recovery-root"
+PALETTE = "/usr/share/luna/themes/ocean.palette"
+G = dict(boot="", disk="", undo="", key="", reset="", term="",
+         files="", reboot="", warn="")
+DEMO_LIST = {"live": True, "recovery": True, "systems": [
+    {"part": "/dev/sda5", "disk": "/dev/sda", "model": "IXUR 256GB", "size": 36 * 1024 ** 3, "host": "luna",
+     "version": "2026.12.07", "users": [{"login": "dozy", "name": "Dozy"}], "last_upgrade": "2026-12-07T18:20:11",
+     "upgraded": 14}]}
+
+
+def palette():
+    d = dict(primary="90DCFF", on_primary="003546", primary_container="4FC3F0", error="FFB4AB")
+    try:
+        for tok in open(PALETTE).read().split():
+            if tok.startswith("night_") and "=" in tok:
+                k, v = tok[6:].split("=", 1); d[k] = v
+    except OSError:
+        pass
+    return d
+
+
+def root_cmd(*args):
+    if os.geteuid() == 0:
+        return [ROOT, *args]
+    if subprocess.run(["sudo", "-n", "true"], capture_output=True).returncode == 0:
+        return ["sudo", "-n", ROOT, *args]
+    return ["pkexec", ROOT, *args]
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def main():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, Gdk, GLib
+    import cairo
+
+    P = palette()
+    rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+    css = "".join(f"@define-color {k} #{v};" for k, v in P.items()) + """
+* { font-family: Nunito, "Symbols Nerd Font", sans-serif; }
+window { background-color: #1B3440; }
+label { color: white; }
+.card { background-color: alpha(#0F1E26, 0.62); border: 1px solid alpha(white, 0.14); border-radius: 28px;
+        box-shadow: 0 18px 48px alpha(black, 0.35); padding: 30px 34px; }
+.h1 { font-size: 28px; font-weight: 600; }
+.sub { font-size: 14px; color: alpha(white, 0.72); }
+.small { font-size: 12px; color: alpha(white, 0.6); }
+.t { font-size: 15px; font-weight: 600; }
+.err { color: @error; }
+.opt { background-image: none; background-color: alpha(white, 0.06); border: none; border-radius: 16px;
+       padding: 11px 14px; box-shadow: none; }
+.opt:hover { background-color: alpha(white, 0.12); }
+.opt:disabled { opacity: 0.45; }
+.ico { font-size: 20px; min-width: 32px; color: @primary; }
+.danger .ico { color: @error; }
+button.go, button.ghost { background-image: none; border: none; box-shadow: none; border-radius: 22px;
+        min-height: 40px; padding: 0 20px; font-size: 14px; font-weight: 600; }
+button.go { background-color: @primary; }
+button.go label { color: @on_primary; }
+button.go:disabled { opacity: 0.45; }
+button.go.danger { background-color: @error; }
+button.ghost { background-color: alpha(white, 0.08); }
+button.ghost:hover { background-color: alpha(white, 0.14); }
+entry { background-color: alpha(#14181C, 0.55); color: white; border: 2px solid alpha(white, 0.18);
+        border-radius: 22px; min-height: 42px; padding: 0 16px; box-shadow: none; background-image: none; }
+entry:focus { border-color: @primary; }
+progressbar trough { min-height: 10px; border-radius: 5px; background-color: alpha(white, 0.12); border: none; }
+progressbar progress { min-height: 10px; border-radius: 5px; background-color: @primary; border: none; }
+"""
+    prov = Gtk.CssProvider(); prov.load_from_data(css.encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+    def L(text="", c=(), x=0.0, wrap=True):
+        lab = Gtk.Label(label=text, xalign=x)
+        if wrap:
+            lab.set_line_wrap(True); lab.set_max_width_chars(60)
+        for n in c: lab.get_style_context().add_class(n)
+        return lab
+
+    def Btn(text, cls, cb):
+        b = Gtk.Button(label=text)
+        for c in cls.split(): b.get_style_context().add_class(c)
+        b.connect("clicked", lambda *_: cb()); return b
+
+    win = Gtk.Window(title="Восстановление LUNA")
+    win.set_default_size(1100, 760)
+    over = Gtk.Overlay(); win.add(over)
+    t0 = time.monotonic(); bg = Gtk.DrawingArea()
+
+    def draw_bg(w, cr):
+        W, H = w.get_allocated_width(), w.get_allocated_height(); t = time.monotonic() - t0
+        g = cairo.LinearGradient(0, 0, 0, H)
+        g.add_color_stop_rgb(0, 0.1059, 0.2039, 0.2431); g.add_color_stop_rgb(1, 0.1961, 0.4549, 0.5569)
+        cr.set_source(g); cr.paint()
+        pr = rgb(P["primary_container"]); base = H * 0.82
+        for k, (amp, per, spd, al) in enumerate(((18, 1.0, 0.9, 0.22), (12, 0.7, -1.3, 0.15))):
+            cr.move_to(0, H)
+            for x in range(0, W + 9, 8):
+                cr.line_to(x, base + k * 16 + amp * math.sin(2 * math.pi * x / (W * per) + t * spd * 0.6 + k * 2.1))
+            cr.line_to(W, H); cr.close_path(); cr.set_source_rgba(*pr, al); cr.fill()
+        return False
+    bg.connect("draw", draw_bg); over.add(bg)
+    GLib.timeout_add(60, lambda: (bg.queue_draw(), True)[1])
+
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    card.get_style_context().add_class("card"); card.set_size_request(640, -1)
+    over.add_overlay(card)
+    title = L("Восстановление LUNA", ("h1",)); sub = L("", ("sub",))
+    body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    foot = Gtk.Box(spacing=8); foot.set_margin_top(8)
+    for w in (title, sub, body, foot): card.pack_start(w, False, False, 0)
+    st = dict(data=None, sys=None)
+
+    def clear():
+        sub.get_style_context().remove_class("err")
+        for box in (body, foot):
+            for ch in box.get_children(): box.remove(ch); ch.destroy()
+
+    def tools():
+        foot.pack_start(Btn(f"{G['term']}  Терминал", "ghost", lambda: spawn(["kitty"])), False, False, 0)
+        foot.pack_start(Btn(f"{G['files']}  Файлы", "ghost", lambda: spawn(["luna-files"])), False, False, 0)
+        foot.pack_end(Btn(f"{G['reboot']}  Перезагрузить", "ghost",
+                          lambda: spawn(["systemctl", "reboot"]) if not DEMO else win.destroy()), False, False, 0)
+
+    def option(ico, t, s, cb, danger=False, enabled=True):
+        b = Gtk.Button(); b.get_style_context().add_class("opt")
+        if danger: b.get_style_context().add_class("danger")
+        row = Gtk.Box(spacing=12)
+        row.pack_start(L(ico, ("ico",), 0.5, False), False, False, 0)
+        tb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tb.pack_start(L(t, ("t",)), False, False, 0); tb.pack_start(L(s, ("small",)), False, False, 0)
+        row.pack_start(tb, True, True, 0); b.add(row)
+        b.set_sensitive(enabled); b.connect("clicked", lambda *_: cb())
+        body.pack_start(b, False, False, 0)
+
+    # ── main menu ──
+    def page_main():
+        clear(); title.set_text("Восстановление LUNA")
+        systems = st["data"]["systems"]
+        if not systems:
+            sub.set_text("LUNA на дисках этого компьютера не найдена. Можно открыть терминал и файлы "
+                         "или установить LUNA заново.")
+            option("", "Установить LUNA", "Откроется установщик", lambda: spawn(["luna-installer"]))
+            tools(); card.show_all(); return
+        s = st["sys"] = st["sys"] or systems[0]
+        sub.set_text(f"Найдена LUNA «{s['host']}» на диске {s['model']} ({s['part']})"
+                     + (f", версия {s['version']}" if s.get("version") else "") + ". Что сделать?")
+        if len(systems) > 1:
+            combo = Gtk.ComboBoxText()
+            for x in systems: combo.append(x["part"], f"{x['host']} · {x['model']} · {x['part']}")
+            combo.set_active_id(s["part"])
+            combo.connect("changed", lambda c: (st.__setitem__("sys", next(x for x in systems if x["part"] == c.get_active_id())), page_main()))
+            body.pack_start(combo, False, False, 0)
+        option(G["boot"], "Исправить загрузку", "Если LUNA не запускается или пропала из меню при включении",
+               lambda: confirm("boot", "Исправить загрузку?", "Пересоберу загрузчик и initramfs. Файлы не затрагиваются."))
+        option(G["disk"], "Проверить диск", "Найти и исправить ошибки файловой системы",
+               lambda: confirm("fsck", "Проверить диск?", "Проверка займёт от минуты до нескольких минут."))
+        up = s.get("upgraded") or 0
+        option(G["undo"], "Откатить последнее обновление",
+               f"Обновление от {s['last_upgrade'][:16].replace('T', ' ')}: {up} пакетов" if up and s.get("last_upgrade")
+               else "Обновлений, которые можно откатить, нет",
+               lambda: confirm("rollback", "Откатить обновление?", "Верну прежние версии пакетов из кэша на диске."),
+               enabled=bool(up))
+        option(G["key"], "Сбросить пароль", "Задать новый пароль для профиля", page_password, enabled=bool(s["users"]))
+        option(G["reset"], "Вернуть LUNA в исходное состояние",
+               "Профили, файлы и настройки сохранятся; программы, установленные позже, удалятся", page_reset, danger=True)
+        tools(); card.show_all()
+
+    def confirm(action, t, text, extra=None, danger=False, args=()):
+        clear(); title.set_text(t); sub.set_text(text)
+        go = Btn("Начать", "go danger" if danger else "go", lambda: run(action, *args))
+        if extra: extra(body, go)
+        foot.pack_start(Btn("Назад", "ghost", page_main), False, False, 0)
+        foot.pack_end(go, False, False, 0); card.show_all()
+
+    def page_password():
+        s = st["sys"]; clear(); title.set_text("Сбросить пароль")
+        sub.set_text("Выберите профиль и придумайте новый пароль (не короче 4 символов).")
+        combo = Gtk.ComboBoxText()
+        for u in s["users"]: combo.append(u["login"], f"{u['name']} ({u['login']})")
+        combo.set_active(0)
+        p1 = Gtk.Entry(visibility=False, placeholder_text="Новый пароль")
+        p2 = Gtk.Entry(visibility=False, placeholder_text="Ещё раз")
+        msg = L("", ("small",))
+        for w in (combo, p1, p2, msg): body.pack_start(w, False, False, 0)
+        go = Btn("Сохранить пароль", "go", lambda: run("password", combo.get_active_id(), secret=p1.get_text()))
+        go.set_sensitive(False)
+
+        def check(*_):
+            ok = len(p1.get_text()) >= 4 and p1.get_text() == p2.get_text()
+            go.set_sensitive(ok)
+            msg.set_text("" if ok or not p2.get_text() else "Пароли не совпадают или короче 4 символов")
+        p1.connect("changed", check); p2.connect("changed", check)
+        foot.pack_start(Btn("Назад", "ghost", page_main), False, False, 0)
+        foot.pack_end(go, False, False, 0); card.show_all(); p1.grab_focus()
+
+    def page_reset():
+        def extra(box, go):
+            go.set_sensitive(False)
+            cb = Gtk.CheckButton(label="Понимаю: программы, поставленные после установки, придётся поставить заново")
+            cb.connect("toggled", lambda b: go.set_sensitive(b.get_active()))
+            box.pack_start(cb, False, False, 0)
+        confirm("reset", "Вернуть LUNA в исходное состояние?",
+                "Системные файлы будут заменены копией из среды восстановления. Профили, пароли, файлы в домашних "
+                "папках, Wi‑Fi и Bluetooth сохранятся. Займёт 5–15 минут.", extra, danger=True)
+
+    # ── running an action ──
+    def run(action, *args, secret=None):
+        s = st["sys"]; clear()
+        names = dict(boot="Исправляю загрузку", fsck="Проверяю диск", rollback="Откатываю обновление",
+                     password="Меняю пароль", reset="Возвращаю LUNA в исходное состояние")
+        title.set_text(names[action]); sub.set_text("Не выключайте компьютер.")
+        step = L("Готовлюсь…", ("t",)); bar = Gtk.ProgressBar(); det = L("", ("small",))
+        for w in (step, bar, det): body.pack_start(w, False, False, 0)
+        card.show_all()
+        logs, cur = [], [1, 1]
+        pulse = [GLib.timeout_add(120, lambda: (bar.pulse(), True)[1])]
+
+        def ui(text=None, frac=None, detail=None):
+            if text is not None: step.set_text(text)
+            if frac is not None:
+                if pulse[0]: GLib.source_remove(pulse[0]); pulse[0] = None
+                bar.set_fraction(min(1, frac))
+            if detail is not None: det.set_text(detail)
+            return False
+
+        def lines():
+            if DEMO:
+                yield "STEP 1 2 Работаю"; time.sleep(1.2); yield "PCT 50"; time.sleep(0.6)
+                yield "STEP 2 2 Завершаю"; time.sleep(0.4); yield "DONE"; return
+            p = subprocess.Popen(root_cmd(action, s["part"], *args), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
+            if secret is not None:
+                p.stdin.write(secret + "\n")
+            p.stdin.close()
+            yield from p.stdout
+            p.wait()
+
+        def work():
+            res = None
+            for line in lines():
+                line = line.rstrip()
+                if line.startswith("STEP "):
+                    _, i, n, text = line.split(" ", 3); cur[:] = [int(i), int(n)]
+                    GLib.idle_add(ui, text, (cur[0] - 1) / cur[1], "")
+                elif line.startswith("PCT "):
+                    pct = int(line[4:]); GLib.idle_add(ui, None, (cur[0] - 1 + pct / 100) / cur[1], f"{pct}%")
+                elif line.startswith("LOG "):
+                    logs.append(line[4:]); del logs[:-8]
+                elif line == "DONE":
+                    res = ""
+                elif line.startswith("ERROR "):
+                    res = line[6:]
+            GLib.idle_add(finish, action, res if res is not None else "Помощник завершился без ответа", logs)
+        threading.Thread(target=work, daemon=True).start()
+
+    def finish(action, err, logs):
+        clear()
+        if not err:
+            title.set_text("Готово")
+            sub.set_text(dict(boot="Загрузка исправлена. Перезагрузите компьютер и выберите LUNA.",
+                              fsck="Диск проверен" + (": " + logs[-1] if logs else "."),
+                              rollback="Прежние версии пакетов возвращены. Перезагрузите компьютер.",
+                              password="Пароль изменён. Войдите с новым паролем после перезагрузки.",
+                              reset="LUNA возвращена в исходное состояние. Перезагрузите компьютер.")[action])
+        else:
+            title.set_text("Не получилось"); sub.set_text(err); sub.get_style_context().add_class("err")
+            if logs: body.pack_start(L("\n".join(logs), ("small",)), False, False, 0)
+        foot.pack_start(Btn("В меню восстановления", "ghost", reload), False, False, 0)
+        foot.pack_end(Btn(f"{G['reboot']}  Перезагрузить", "go",
+                          lambda: spawn(["systemctl", "reboot"]) if not DEMO else win.destroy()), False, False, 0)
+        card.show_all(); return False
+
+    def reload():
+        clear(); sub.set_text("Ищу LUNA на дисках…"); card.show_all()
+
+        def t():
+            try:
+                d = DEMO_LIST if DEMO else json.loads(
+                    subprocess.run(root_cmd("list"), capture_output=True, text=True, timeout=120).stdout)
+            except Exception as e:
+                d = dict(systems=[], error=str(e))
+            GLib.idle_add(loaded, d)
+        threading.Thread(target=t, daemon=True).start()
+
+    def loaded(d):
+        st["data"] = d
+        if st["sys"]:
+            st["sys"] = next((x for x in d["systems"] if x["part"] == st["sys"]["part"]), None)
+        page_main(); return False
+
+    reload()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    if os.environ.get("LUNA_RECOVERY_MAXIMIZE", "1") == "1":
+        win.maximize()
+    snap = os.environ.get("LUNA_RECOVERY_SNAP")
+    if snap:
+        def shoot():
+            gw = win.get_window(); pb = Gdk.pixbuf_get_from_window(gw, 0, 0, gw.get_width(), gw.get_height())
+            if pb: pb.savev(snap, "png", [], [])
+            Gtk.main_quit(); return False
+        GLib.timeout_add(2000, shoot)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()
