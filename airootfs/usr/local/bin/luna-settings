@@ -33,7 +33,7 @@ PAGES = [  # id, title, glyph, subtitle (home cards / search)
     ("system", "Система", G["pc"], "Экран, звук, уведомления, питание, память"),
     ("network", "Сеть и интернет", G["wifi"], "Wi‑Fi, кабель"),
     ("bluetooth", "Bluetooth и устройства", G["bt"], "Наушники, мыши, клавиатуры"),
-    ("personal", "Персонализация", G["brush"], "Тема, день и ночь, обои"),
+    ("personal", "Персонализация", G["brush"], "Тема, день и ночь, обои, панель задач"),
     ("apps", "Приложения", G["apps"], "Приложения по умолчанию, установленные"),
     ("accounts", "Учётные записи", G["user"], "Профиль, аватар, пароль, другие пользователи"),
     ("time", "Время и язык", G["clock"], "Часовой пояс, язык, раскладки клавиатуры"),
@@ -45,6 +45,8 @@ PAGES = [  # id, title, glyph, subtitle (home cards / search)
 # search index: words -> page (Windows-style "find a setting")
 SEARCH = [
     ("system", "Экран", "масштаб разрешение монитор dpi яркость scale"),
+    ("system", "Разрешение и частота", "разрешение частота гц герц 144 монитор режим"),
+    ("system", "Отключение экрана и блокировка", "сон гаснет экран блокировка таймаут простой"),
     ("system", "Ночной свет", "тёплый тёплые цвета глаза hyprsunset ночь"),
     ("system", "Яркость", "подсветка экран"),
     ("system", "Звук", "громкость динамики наушники вывод микрофон ввод"),
@@ -61,6 +63,8 @@ SEARCH = [
     ("bluetooth", "Bluetooth", "наушники колонка мышь клавиатура сопряжение"),
     ("personal", "Тема", "цвет акцент оформление обои океан"),
     ("personal", "День и ночь", "тёмная светлая тема авто расписание"),
+    ("personal", "Обои", "картинка фон рабочий стол wallpaper"),
+    ("personal", "Панель задач", "ярлыки поиск столы язык taskbar панель"),
     ("apps", "Приложения по умолчанию", "браузер почта видео музыка pdf файлы открывать"),
     ("apps", "Установленные приложения", "список программы"),
     ("accounts", "Аватар", "фото профиль цвет"),
@@ -132,6 +136,14 @@ def conf_set(key, value):
     else:
         s = (s + "\n" if s else "") + f"{key}={value}"
     write(CONF, s + "\n")
+
+
+def unquote(v):
+    """A luna.conf value as bash reads it (paths are stored shell-quoted)."""
+    try:
+        return (shlex.split(v) or [""])[0]
+    except ValueError:
+        return v
 
 
 def terminal(cmd, hold=True):
@@ -872,6 +884,7 @@ tooltip label { color: @on_surface; }
             for m in mons[:2]:
                 rows.append(row(G["desk"], m.get("description") or m.get("name", "Экран"),
                                 f"{m.get('width')}×{m.get('height')} · {round(m.get('refreshRate', 60))} Гц · масштаб {m.get('scale')}"))
+                rows += self.mode_rows(m)
             rows.append(row(G["eye"], "Масштаб", "Размер текста и окон. 150% — как на планшете 1920×1200",
                             choice([("1", "100%"), ("1.25", "125%"), ("1.5", "150%"), ("1.75", "175%"), ("2", "200%")],
                                    scale, self.set_scale)))
@@ -885,6 +898,17 @@ tooltip label { color: @on_surface; }
             if temp > 0:
                 rows.append(row(None, "Теплота", f"{temp} K", slider(3000, 6000, 9000 - temp, lambda v: self.set_night(9000 - v))))
             self.put(group(*rows), "Экран")
+            mins = [(str(v), t) for v, t in ((1, "через 1 минуту"), (2, "через 2 минуты"), (5, "через 5 минут"),
+                                             (10, "через 10 минут"), (15, "через 15 минут"), (30, "через 30 минут"),
+                                             (60, "через 1 час"), (0, "никогда"))]
+            nopass = os.path.exists("/etc/luna/nopass")
+            self.put(group(
+                row(G["desk"], "Отключать экран", "Когда компьютером не пользуются",
+                    choice(mins, conf_get("IDLE_OFF", "10"), lambda v: self.set_idle("IDLE_OFF", v))),
+                row(G["lock"], "Блокировать", "Режим без пароля: экран сам не блокируется" if nopass
+                    else "Потом нужен пароль. Заблокировать сразу: Super + L",
+                    choice(mins, conf_get("IDLE_LOCK", "15"), lambda v: self.set_idle("IDLE_LOCK", v))),
+            ), "Отключение экрана и блокировка")
             # sound
             rows = []
             vol, muted = volume()
@@ -967,6 +991,76 @@ tooltip label { color: @on_surface; }
                             cb=lambda: spawn(["luna-clean"])))
             rows.append(row(G["folder"], "Открыть в Файлах", None, cb=lambda: spawn(["luna-files"])))
             self.put(group(*rows), "Память")
+
+        def mode_rows(self, m):
+            """Resolution and refresh-rate pickers for one screen (from Hyprland's availableModes)."""
+            modes = {}
+            for s in m.get("availableModes") or []:
+                mm = re.match(r"(\d+)x(\d+)@([\d.]+)", s)
+                if mm:
+                    modes.setdefault(f"{mm.group(1)}x{mm.group(2)}", []).append(mm.group(3))
+            if not modes:
+                return []
+            name, best = m.get("name"), next(iter(modes))           # the first mode is the screen's own
+            res_now = f"{m.get('width')}x{m.get('height')}"
+            area = lambda r: tuple(-int(v) for v in r.split("x"))        # widest first, like Windows
+            opts = [(r, r.replace("x", " × ") + ("  (рекомендуется)" if r == best else "")) for r in sorted(modes, key=area)]
+            out = [row(None, "Разрешение", None,
+                       choice(opts, res_now if res_now in modes else None, lambda r: self.set_mode(name, r, None)))]
+            rates = sorted(set(modes.get(res_now, [])), key=float, reverse=True)
+            if len(rates) > 1:
+                now = float(m.get("refreshRate") or 60)
+                cur = min(rates, key=lambda r: abs(float(r) - now))
+                hz = lambda r: f"{float(r):.2f}".rstrip("0").rstrip(".") + " Гц"
+                out.append(row(None, "Частота обновления", "Выше — плавнее движение",
+                               choice([(r, hz(r)) for r in rates], cur, lambda r: self.set_mode(name, res_now, r))))
+            return out
+
+        def set_mode(self, name, res, rate):
+            try:
+                m = next(x for x in json.loads(sh("hyprctl monitors -j") or "[]") if x.get("name") == name)
+            except (StopIteration, ValueError):
+                return
+            rates = [s.split("@")[1].rstrip("Hz") for s in m.get("availableModes") or [] if s.startswith(res + "@")]
+            if not rates:
+                return
+            rate = rate or max(rates, key=float)
+            path = f"{STATE}/monitors"
+            old = read(path)
+            lines = [ln for ln in old.splitlines() if ln.split()[:1] != [name]] + [f"{name} {res}@{rate}"]
+            write(path, "\n".join(lines) + "\n")
+            spawn("hyprctl reload")
+            GLib.timeout_add(1500, lambda: (self.keep_mode(path, old), False)[1])
+
+        def keep_mode(self, path, old):
+            """Like Windows: keep the new screen mode, or it goes back by itself in 15 s."""
+            d = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.QUESTION,
+                                  buttons=Gtk.ButtonsType.NONE, text="Оставить эти параметры экрана?")
+            d.add_buttons("Вернуть", Gtk.ResponseType.CANCEL, "Оставить", Gtk.ResponseType.OK)
+            left = [15]
+            d.format_secondary_text("Прежние вернутся через 15 с")
+
+            def tick():
+                left[0] -= 1
+                if left[0] <= 0:
+                    left[0] = None
+                    d.response(Gtk.ResponseType.CANCEL)
+                    return False
+                d.format_secondary_text(f"Прежние вернутся через {left[0]} с")
+                return True
+            t = GLib.timeout_add(1000, tick)
+            r = d.run()
+            if left[0] is not None:
+                GLib.source_remove(t)
+            d.destroy()
+            if r != Gtk.ResponseType.OK:
+                write(path, old)
+                spawn("hyprctl reload")
+            GLib.timeout_add(1200, lambda: (self.refresh(), False)[1])
+
+        def set_idle(self, key, v):
+            conf_set(key, v)
+            spawn("luna idle restart")
 
         def set_scale(self, v):
             write(f"{STATE}/scale", v + "\n")
@@ -1168,6 +1262,64 @@ tooltip label { color: @on_surface; }
                                                                GLib.timeout_add(900, lambda: (self.refresh(), False)[1])))
                 flow.add(b)
             self.put(flow, "Тема — цвета и обои (левая половина — день, правая — ночь)")
+
+            def wall_row(key, title, glyph):
+                cur = unquote(conf_get(key, ""))
+                own = bool(cur) and os.path.isfile(cur)
+                box = Gtk.Box(spacing=6)
+                box.pack_start(B("Выбрать…", None, ("pill",), lambda: self.pick_wall(key)), False, False, 0)
+                if own:
+                    box.pack_start(B("Из темы", None, ("pill",), lambda: self.set_wall(key, "")), False, False, 0)
+                return row(glyph, title, os.path.basename(cur) if own else "Из темы", box)
+            self.put(group(
+                wall_row("WALL_DAY", "Обои днём", G["sun"]),
+                wall_row("WALL_NIGHT", "Обои ночью", G["moon"]),
+                row(G["desk"], "Расположение", "«Заполнить» обрезает края, «Вписать» показывает картинку целиком",
+                    seg([("crop", "Заполнить"), ("fit", "Вписать")], conf_get("WALL_FIT", "crop"),
+                        lambda v: (conf_set("WALL_FIT", v), spawn("luna theme apply")))),
+            ), "Обои")
+            self.put(group(
+                row(G["apps"], "Ярлыков на панели", "Закреплённые и открытые приложения; остальные — стрелками ‹ ›",
+                    choice([(str(n), str(n)) for n in range(4, 9)], conf_get("APP_SLOTS", "8"),
+                           lambda v: self.set_bar("APP_SLOTS", v))),
+                row(G["search"], "Поиск", "Кнопка «Поиск» рядом с «Пуском»",
+                    switch(conf_get("BAR_SEARCH", "1") != "0", lambda on: self.set_bar("BAR_SEARCH", int(on)))),
+                row(G["desk"], "Рабочие столы", "Плитка столов слева",
+                    switch(conf_get("BAR_DESKS", "1") != "0", lambda on: self.set_bar("BAR_DESKS", int(on)))),
+                row(G["keyboard"], "Язык ввода", "ENG / RU справа",
+                    switch(conf_get("BAR_KBD", "1") != "0", lambda on: self.set_bar("BAR_KBD", int(on)))),
+            ), "Панель задач")
+
+        def pick_wall(self, key):
+            d = Gtk.FileChooserDialog(title="Картинка для обоев", transient_for=self, action=Gtk.FileChooserAction.OPEN)
+            d.add_buttons("Отмена", Gtk.ResponseType.CANCEL, "Выбрать", Gtk.ResponseType.OK)
+            flt = Gtk.FileFilter(); flt.set_name("Картинки")
+            for ext in ("jpg", "jpeg", "png", "webp", "gif", "bmp"):
+                flt.add_pattern(f"*.{ext}"); flt.add_pattern(f"*.{ext.upper()}")
+            d.add_filter(flt)
+            d.set_current_folder(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES) or HOME)
+            prev = Gtk.Image(); d.set_preview_widget(prev)
+
+            def update_preview(*_):
+                f = d.get_preview_filename()
+                try:
+                    prev.set_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(f, 220, 160, True))
+                    d.set_preview_widget_active(True)
+                except (GLib.Error, TypeError):
+                    d.set_preview_widget_active(False)
+            d.connect("update-preview", update_preview)
+            r = d.run(); path = d.get_filename(); d.destroy()
+            if r == Gtk.ResponseType.OK and path:
+                self.set_wall(key, path)
+
+        def set_wall(self, key, path):
+            conf_set(key, shlex.quote(path) if path else "")
+            spawn("luna theme apply")
+            GLib.timeout_add(900, lambda: (self.refresh(), False)[1])
+
+        def set_bar(self, key, v):
+            conf_set(key, v)
+            spawn("luna bar")
 
         # ── Приложения ──
         def page_apps(self):

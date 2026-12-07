@@ -29,7 +29,22 @@ local browser  = "firefox"
 -- display scale from Settings (~/.config/luna/scale: 1, 1.25, 1.5, 1.75, 2)
 local scale = tonumber((readline(home .. "/.config/luna/scale") or ""):match("^%d+%.?%d*$") or "1") or 1
 if scale < 1 or scale > 3 then scale = 1 end
+-- resolution / refresh rate per screen from Settings (~/.config/luna/monitors: "NAME WxH@RATE")
+local modes = {}
+do
+    local f = io.open(home .. "/.config/luna/monitors", "r")
+    if f then
+        for line in f:lines() do
+            local name, mode = line:match("^(%S+)%s+(%d+x%d+@[%d.]+)$")
+            if name then modes[name] = mode end
+        end
+        f:close()
+    end
+end
 hl.monitor({ output = "", mode = "preferred", position = "auto", scale = scale })
+for name, mode in pairs(modes) do
+    hl.monitor({ output = name, mode = mode, position = "auto", scale = scale })
+end
 
 -- laptop panel (eDP/LVDS/DSI): when an external screen is plugged in, LUNA uses only
 -- the external one, so nothing gets centred on a broken / closed laptop screen.
@@ -48,7 +63,7 @@ local function pick_screens()
             if external and m.enabled then
                 hl.monitor({ output = m.name, disabled = true })
             elseif not external and not m.enabled then
-                hl.monitor({ output = m.name, mode = "preferred", position = "auto", scale = scale })
+                hl.monitor({ output = m.name, mode = modes[m.name] or "preferred", position = "auto", scale = scale })
             end
         end
     end
@@ -72,7 +87,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("waybar")
     hl.exec_cmd("sh -c 'exec luna-shell daemon 2>>\"$XDG_RUNTIME_DIR/luna-shell.log\"'")
     hl.exec_cmd("mako")
-    hl.exec_cmd("hypridle")              -- idle lock must be on from the start
+    hl.exec_cmd("luna idle start")              -- idle lock must be on from the start
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
     later(3, "hyprsunset")
     later(3, "luna taskwatch")

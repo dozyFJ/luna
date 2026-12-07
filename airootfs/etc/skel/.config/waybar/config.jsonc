@@ -10,9 +10,9 @@
     "margin-right": 12,
     "spacing": 4,
 
-    "modules-left": ["image#start", "custom/search", "custom/desks"],
-    "modules-center": ["custom/apps-prev", "image#app0", "image#app1", "image#app2", "image#app3", "image#app4", "image#app5", "image#app6", "image#app7", "custom/apps-next"],
-    "modules-right": ["tray", "custom/kbd", "group/status", "custom/theme", "clock", "custom/desk"],
+    // module lists (how many app slots, Search, desktops, language) are written by
+    // `luna` from Settings › Персонализация › Панель задач
+    "include": ["~/.config/luna/waybar-modules.jsonc"],
 
     // round Start orb (Windows 7 spot, LUNA look)
     "image#start": {
