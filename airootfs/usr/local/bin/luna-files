@@ -1313,8 +1313,8 @@ tooltip label { color: @on_surface; }
             super().__init__(title="Файлы")
             css(self, "lf")
             self.set_default_size(1180, 740)
-            self.set_icon_name("system-file-manager")
-            self.head = lunaui.titlebar(self, "Файлы", icon="system-file-manager", follow_title=True, menu=[
+            self.set_icon_name("luna-files")
+            self.head = lunaui.titlebar(self, "Файлы", icon="luna-files", follow_title=True, menu=[
                 ("Новая вкладка   Ctrl+T", lambda: self.new_tab(self.active.loc if self.active else start)),
                 ("Новое окно", lambda: subprocess.Popen([sys.argv[0]], start_new_session=True)),
                 ("Разделить окно   F3", self.toggle_split),

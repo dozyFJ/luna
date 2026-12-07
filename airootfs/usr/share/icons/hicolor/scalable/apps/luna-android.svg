@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="llunaandroid-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0E5B75"/><stop offset="1" stop-color="#003A4C"/></linearGradient>
+<linearGradient id="llunaandroid-hi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<clipPath id="llunaandroid-c"><rect x="4" y="4" width="56" height="56" rx="17"/></clipPath>
+</defs>
+<rect x="4" y="5.5" width="56" height="56" rx="17" fill="#000" opacity=".18"/>
+<rect x="4" y="4" width="56" height="56" rx="17" fill="url(#llunaandroid-bg)"/>
+<g clip-path="url(#llunaandroid-c)">
+<path d="M4 51c7-4 13-4 19 0s13 4 19 0 12-4 18 0v13H4z" fill="#C2E8FF" opacity=".12"/>
+<path d="M4 56c7-3.5 13-3.5 19 0s13 3.5 19 0 12-3.5 18 0v8H4z" fill="#C2E8FF" opacity=".10"/>
+<path d="M4 4h56v22c-18-5-38-5-56 0z" fill="url(#llunaandroid-hi)"/>
+</g>
+<rect x="4.5" y="4.5" width="55" height="55" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".28"/>
+<rect x="19" y="11" width="26" height="42" rx="6" fill="#C2E8FF"/>
+<rect x="22" y="17" width="20" height="28" rx="2.5" fill="#004D66"/>
+<rect x="28.5" y="13.3" width="7" height="1.8" rx=".9" fill="#004D66"/>
+<rect x="24.5" y="20" width="6.5" height="6.5" rx="2" fill="#74AAC2"/>
+<rect x="33" y="20" width="6.5" height="6.5" rx="2" fill="#74AAC2"/>
+<rect x="24.5" y="28.5" width="6.5" height="6.5" rx="2" fill="#74AAC2"/>
+<rect x="33" y="28.5" width="6.5" height="6.5" rx="2" fill="#74AAC2"/>
+<rect x="24.5" y="37" width="6.5" height="6.5" rx="2" fill="#74AAC2"/>
+<circle cx="32" cy="49" r="1.8" fill="#004D66"/>
+</svg>

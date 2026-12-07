@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""luna-icons — LUNA's own app icons, painted in the colours of the current theme.
+
+    luna-icons <dir> <Name> <inherits> <primary> <primary_container> <on_primary_container> <tertiary>
+
+writes an icon theme (index.theme + scalable/apps/*.svg) into <dir>. `luna theme` calls it on
+every switch (~/.local/share/icons/LUNA-Day and LUNA-Night); everything LUNA doesn't draw itself
+falls through to Papirus. One look for every icon: a rounded tile in the theme's container
+colour with a glossy top and the ocean wave of the LUNA logo at the bottom, a bold glyph on it.
+
+    luna-icons --hicolor <dir>   the same set in the default ocean-night colours (package fallback)
+"""
+import os
+import sys
+
+# ── glyphs: drawn on a 64×64 tile; G = glyph, K = cut-outs on the glyph, A = accent on the tile ──
+GLYPHS = {
+    "files": """
+<path d="M15 22a3 3 0 0 1 3-3h9l4 4h15a3 3 0 0 1 3 3v3H15z" fill="{A}"/>
+<rect x="15" y="27" width="34" height="20" rx="3.5" fill="{G}"/>
+<rect x="21" y="33" width="14" height="3" rx="1.5" fill="{K}"/>""",
+
+    "settings": """
+<circle cx="32" cy="32" r="11.5" fill="none" stroke="{G}" stroke-width="7" stroke-dasharray="4.5 4.53"/>
+<circle cx="32" cy="32" r="10" fill="{G}"/>
+<circle cx="32" cy="32" r="4.6" fill="{A}"/>""",
+
+    "terminal": """
+<rect x="13" y="16" width="38" height="32" rx="7" fill="{G}"/>
+<path d="M21 27l6 5-6 5" fill="none" stroke="{K}" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M31 38h11" stroke="{K}" stroke-width="3.4" stroke-linecap="round"/>""",
+
+    "clean": """
+<rect x="14" y="21" width="27" height="4.5" rx="2.25" fill="{G}"/>
+<rect x="23.5" y="16.5" width="8" height="6" rx="2.2" fill="none" stroke="{G}" stroke-width="2.6"/>
+<path d="M16.5 27.5h22l-2 18a3 3 0 0 1-3 2.6h-12a3 3 0 0 1-3-2.6z" fill="{G}"/>
+<path d="M22.5 32v11M27.5 32v11M32.5 32v11" stroke="{K}" stroke-width="2.4" stroke-linecap="round"/>
+<path d="M47 10q1.2 6.3 7 7.5q-5.8 1.2-7 7.5q-1.2-6.3-7-7.5q5.8-1.2 7-7.5z" fill="{A}"/>
+<path d="M50 29q.6 3 3.5 3.6q-2.9.6-3.5 3.6q-.6-3-3.5-3.6q2.9-.6 3.5-3.6z" fill="{A}"/>""",
+
+    "install": """
+<path d="M32 12v18M24.5 23.5L32 31l7.5-7.5" fill="none" stroke="{A}" stroke-width="4.4" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="13" y="35" width="38" height="14" rx="4.5" fill="{G}"/>
+<circle cx="44" cy="42" r="2.3" fill="{K}"/>
+<rect x="19" y="40.8" width="14" height="2.6" rx="1.3" fill="{K}"/>""",
+
+    "recovery": """
+<path d="M45.45 31.8A13.5 13.5 0 1 1 40.68 22.66" fill="none" stroke="{G}" stroke-width="5" stroke-linecap="round"/>
+<path d="M46.3 27.4L45.3 17.2L36.4 24.9z" fill="{G}"/>
+<circle cx="32" cy="33" r="5" fill="{A}"/>""",
+
+    "android": """
+<rect x="19" y="11" width="26" height="42" rx="6" fill="{G}"/>
+<rect x="22" y="17" width="20" height="28" rx="2.5" fill="{K}"/>
+<rect x="28.5" y="13.3" width="7" height="1.8" rx=".9" fill="{K}"/>
+<rect x="24.5" y="20" width="6.5" height="6.5" rx="2" fill="{A}"/>
+<rect x="33" y="20" width="6.5" height="6.5" rx="2" fill="{A}"/>
+<rect x="24.5" y="28.5" width="6.5" height="6.5" rx="2" fill="{A}"/>
+<rect x="33" y="28.5" width="6.5" height="6.5" rx="2" fill="{A}"/>
+<rect x="24.5" y="37" width="6.5" height="6.5" rx="2" fill="{A}"/>
+<circle cx="32" cy="49" r="1.8" fill="{K}"/>""",
+
+    "compat": """
+<rect x="12" y="15" width="40" height="34" rx="6" fill="{G}"/>
+<circle cx="18" cy="20.5" r="1.7" fill="{K}"/><circle cx="23" cy="20.5" r="1.7" fill="{K}"/><circle cx="28" cy="20.5" r="1.7" fill="{K}"/>
+<rect x="16" y="26" width="32" height="19" rx="3" fill="{K}"/>
+<rect x="20" y="30" width="10" height="10" rx="2.5" fill="{A}"/>
+<path d="M34 32h10M34 38h7" stroke="{A}" stroke-width="2.6" stroke-linecap="round"/>""",
+
+    "setup": """
+<mask id="{ID}-m"><rect width="64" height="64" fill="white"/><circle cx="38.5" cy="26" r="12.5" fill="black"/></mask>
+<circle cx="30" cy="33" r="15" fill="{G}" mask="url(#{ID}-m)"/>
+<path d="M45 34q1 5 5.8 6q-4.8 1-5.8 6q-1-5-5.8-6q4.8-1 5.8-6z" fill="{A}"/>""",
+
+    "monitor": """
+<rect x="12" y="16" width="40" height="32" rx="7" fill="{G}"/>
+<path d="M17 34h7l3.5-9 5.5 15 4-11 3 5h7" fill="none" stroke="{K}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>""",
+
+    "editor": """
+<path d="M20 12h16l10 10v26a3.5 3.5 0 0 1-3.5 3.5h-22.5a3.5 3.5 0 0 1-3.5-3.5v-32.5a3.5 3.5 0 0 1 3.5-3.5z" fill="{G}"/>
+<path d="M36 12v7a3 3 0 0 0 3 3h7z" fill="{A}"/>
+<path d="M22.5 30h16M22.5 36h16M22.5 42h10" stroke="{K}" stroke-width="2.8" stroke-linecap="round"/>""",
+
+    "appearance": """
+<path d="M32 16c-9.4 0-17 7.2-17 16.2C15 41 22 48 31 48c2.4 0 3.6-1.6 3.6-3.4 0-2.6-2.2-3.3-2.2-5.4 0-1.9 1.5-3.2 3.6-3.2h4.6C45 36 49 32.8 49 28.3 49 21.2 41.4 16 32 16z" fill="{G}"/>
+<circle cx="23.5" cy="31" r="3.4" fill="#E57373"/><circle cx="27.5" cy="23" r="3.4" fill="#FFB74D"/>
+<circle cx="36.5" cy="22" r="3.4" fill="#81C784"/><circle cx="42.5" cy="28.5" r="3.4" fill="#64B5F6"/>""",
+}
+
+# icon name -> glyph (LUNA's own names, plus the usual names of the same kinds of apps)
+NAMES = {
+    "files": ["luna-files", "system-file-manager", "file-manager"],
+    "settings": ["luna-settings", "preferences-system"],
+    "terminal": ["kitty", "utilities-terminal", "terminal"],
+    "clean": ["luna-clean"],
+    "install": ["luna-install", "system-software-install"],
+    "recovery": ["luna-recovery"],
+    "android": ["luna-android", "android"],
+    "compat": ["luna-compat", "wine"],
+    "setup": ["luna-setup", "luna"],
+    "monitor": ["htop", "btop", "utilities-system-monitor"],
+    "editor": ["vim", "nvim", "gvim", "text-editor", "accessories-text-editor"],
+    "appearance": ["nwg-look", "preferences-desktop-theme"],
+}
+
+TILE = """<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="{ID}-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{T0}"/><stop offset="1" stop-color="{T1}"/></linearGradient>
+<linearGradient id="{ID}-hi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<clipPath id="{ID}-c"><rect x="4" y="4" width="56" height="56" rx="17"/></clipPath>
+</defs>
+<rect x="4" y="5.5" width="56" height="56" rx="17" fill="#000" opacity=".18"/>
+<rect x="4" y="4" width="56" height="56" rx="17" fill="url(#{ID}-bg)"/>
+<g clip-path="url(#{ID}-c)">
+<path d="M4 51c7-4 13-4 19 0s13 4 19 0 12-4 18 0v13H4z" fill="{G}" opacity=".12"/>
+<path d="M4 56c7-3.5 13-3.5 19 0s13 3.5 19 0 12-3.5 18 0v8H4z" fill="{G}" opacity=".10"/>
+<path d="M4 4h56v22c-18-5-38-5-56 0z" fill="url(#{ID}-hi)"/>
+</g>
+<rect x="4.5" y="4.5" width="55" height="55" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".28"/>
+{GLYPH}
+</svg>
+"""
+
+
+def mix(a, b, t):
+    """blend two RRGGBB colours, t=0 → a"""
+    pa = [int(a[i:i + 2], 16) for i in (0, 2, 4)]
+    pb = [int(b[i:i + 2], 16) for i in (0, 2, 4)]
+    return "".join(f"{round(x + (y - x) * t):02X}" for x, y in zip(pa, pb))
+
+
+def lum(c):
+    return sum(int(c[i:i + 2], 16) * w for i, w in ((0, .299), (2, .587), (4, .114))) / 255
+
+
+def write(out, name, inherits, primary, container, on_container, tertiary):
+    apps = os.path.join(out, "scalable", "apps")
+    os.makedirs(apps, exist_ok=True)
+    light = lum(container) > .5
+    # a light tile gets a touch of white on top, a dark one a touch of the accent at the bottom
+    t0 = mix(container, "FFFFFF", .22) if light else mix(container, primary, .10)
+    t1 = mix(container, primary, .22) if light else mix(container, "000000", .25)
+    accent = mix(on_container, container, .40)
+    col = {"A": "#" + accent, "P": "#" + primary, "G": "#" + on_container, "K": "#" + container, "T": "#" + tertiary,
+           "T0": "#" + t0, "T1": "#" + t1}
+    for glyph, icons in NAMES.items():
+        for icon in icons:
+            ident = "l" + "".join(ch for ch in icon if ch.isalnum())
+            g = GLYPHS[glyph]
+            for k, v in col.items():
+                g = g.replace("{%s}" % k, v)
+            svg = TILE.replace("{GLYPH}", g.replace("{ID}", ident).strip())
+            for k, v in col.items():
+                svg = svg.replace("{%s}" % k, v)
+            svg = svg.replace("{ID}", ident)
+            tmp = os.path.join(apps, f".{icon}.svg")
+            with open(tmp, "w") as f:
+                f.write(svg)
+            os.replace(tmp, os.path.join(apps, f"{icon}.svg"))
+    if name:
+        with open(os.path.join(out, "index.theme"), "w") as f:
+            f.write(f"[Icon Theme]\nName={name}\nComment=LUNA app icons (generated by luna-icons)\n"
+                    f"Inherits={inherits},hicolor\nDirectories=scalable/apps\n\n"
+                    "[scalable/apps]\nSize=64\nMinSize=16\nMaxSize=512\nType=Scalable\nContext=Applications\n")
+
+
+def main(argv):
+    if len(argv) == 2 and argv[0] == "--hicolor":
+        # default ocean night look, only LUNA's own names (never shadow other apps' hicolor icons)
+        global NAMES
+        NAMES = {g: [n for n in names if n.startswith("luna")] for g, names in NAMES.items()}
+        write(argv[1], None, None, "90DCFF", "004D66", "C2E8FF", "CDC0E9")
+        return 0
+    if len(argv) != 7:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    write(*argv)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

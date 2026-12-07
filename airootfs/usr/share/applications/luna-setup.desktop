@@ -3,6 +3,6 @@ Type=Application
 Name=Первая настройка LUNA
 GenericName=Регион, сеть и новый профиль
 Comment=Создать профиль с паролем, выбрать язык и часовой пояс
-Icon=preferences-system
+Icon=luna-setup
 Exec=luna-setup
 Categories=Settings;System;

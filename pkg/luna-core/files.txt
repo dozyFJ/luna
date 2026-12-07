@@ -30,3 +30,5 @@ etc/sysctl.d/99-luna-speed.conf
 etc/tmpfiles.d/luna.conf
 etc/systemd/system/greetd.service.d/luna.conf
 etc/systemd/system/luna-boottime.service
+usr/local/bin/luna-icons
+usr/share/icons/hicolor/scalable/apps/luna-*.svg

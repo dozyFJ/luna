@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<defs>
+<linearGradient id="lluna-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0E5B75"/><stop offset="1" stop-color="#003A4C"/></linearGradient>
+<linearGradient id="lluna-hi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+<clipPath id="lluna-c"><rect x="4" y="4" width="56" height="56" rx="17"/></clipPath>
+</defs>
+<rect x="4" y="5.5" width="56" height="56" rx="17" fill="#000" opacity=".18"/>
+<rect x="4" y="4" width="56" height="56" rx="17" fill="url(#lluna-bg)"/>
+<g clip-path="url(#lluna-c)">
+<path d="M4 51c7-4 13-4 19 0s13 4 19 0 12-4 18 0v13H4z" fill="#C2E8FF" opacity=".12"/>
+<path d="M4 56c7-3.5 13-3.5 19 0s13 3.5 19 0 12-3.5 18 0v8H4z" fill="#C2E8FF" opacity=".10"/>
+<path d="M4 4h56v22c-18-5-38-5-56 0z" fill="url(#lluna-hi)"/>
+</g>
+<rect x="4.5" y="4.5" width="55" height="55" rx="16.5" fill="none" stroke="#fff" stroke-opacity=".28"/>
+<mask id="lluna-m"><rect width="64" height="64" fill="white"/><circle cx="38.5" cy="26" r="12.5" fill="black"/></mask>
+<circle cx="30" cy="33" r="15" fill="#C2E8FF" mask="url(#lluna-m)"/>
+<path d="M45 34q1 5 5.8 6q-4.8 1-5.8 6q-1-5-5.8-6q4.8-1 5.8-6z" fill="#74AAC2"/>
+</svg>

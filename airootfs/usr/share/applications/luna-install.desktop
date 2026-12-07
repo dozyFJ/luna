@@ -3,6 +3,6 @@ Type=Application
 Name=Установить LUNA
 GenericName=Установка на диск
 Comment=Поставить LUNA на компьютер рядом с Windows или на весь диск
-Icon=system-software-install
+Icon=luna-install
 Exec=luna-installer
 Categories=System;
