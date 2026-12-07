@@ -1,0 +1,7 @@
+# tidy the root folder on systems installed from older ISOs
+_tidy() {
+    [ -d /run/archiso ] && return 0          # never inside the live session
+    rm -f /version
+}
+post_install() { _tidy; }
+post_upgrade() { _tidy; }

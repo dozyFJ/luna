@@ -234,7 +234,7 @@ POST = r"""#!/bin/bash
 set -euo pipefail
 cd /
 # live-only parts of the ISO
-rm -f etc/mkinitcpio.conf.d/archiso.conf etc/ssh/sshd_config.d/10-archiso.conf etc/sudoers.d/luna-live \
+rm -f version etc/mkinitcpio.conf.d/archiso.conf etc/ssh/sshd_config.d/10-archiso.conf etc/sudoers.d/luna-live \
       etc/systemd/journald.conf.d/volatile-storage.conf etc/systemd/logind.conf.d/do-not-suspend.conf \
       etc/systemd/resolved.conf.d/archiso.conf etc/motd root/.automated_script.sh root/.zlogin \
       etc/systemd/system/ldconfig.service \

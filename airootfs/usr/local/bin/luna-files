@@ -660,8 +660,25 @@ tooltip label { color: @on_surface; }
                 self.open_it(); return True
             return False
 
+    # ── «Файловая система» (/): the kernel's virtual folders and the old /bin-style links
+    #    stay hidden like Windows system files (Ctrl+H shows them); every folder says what it holds ──
+    ROOT_HIDE = {"proc", "sys", "dev", "run", "lost+found", "bin", "sbin", "lib", "lib64"}
+    ROOT_INFO = {
+        "/boot": "Загрузчик и ядро системы", "/etc": "Настройки системы и программ",
+        "/home": "Папки пользователей", "/mnt": "Сюда можно подключать диски вручную",
+        "/opt": "Программы, установленные отдельно", "/root": "Домашняя папка администратора (root)",
+        "/srv": "Данные для серверов (сайты, FTP)", "/tmp": "Временные файлы, очищаются при перезагрузке",
+        "/usr": "Программы, библиотеки, значки и шрифты", "/var": "Изменяемые данные: журналы, кэш, пакеты",
+        "/proc": "Сведения о процессах (виртуальная, создаётся ядром)",
+        "/sys": "Устройства и драйверы (виртуальная, создаётся ядром)",
+        "/dev": "Файлы устройств: диски, звук, ввод", "/run": "Данные текущего сеанса, в памяти",
+        "/bin": "Ссылка на /usr/bin (для совместимости)", "/sbin": "Ссылка на /usr/bin (для совместимости)",
+        "/lib": "Ссылка на /usr/lib (для совместимости)", "/lib64": "Ссылка на /usr/lib (для совместимости)",
+        "/lost+found": "Обломки файлов после проверки диска",
+    }
+
     # ── one folder view (a tab holds one or two) ──
-    NAME, DISP, PIX, SIZE, MT, TYPE, ISDIR, PATH, SZT, MTT, FOLDER, PIXS, CT = range(13)
+    NAME, DISP, PIX, SIZE, MT, TYPE, ISDIR, PATH, SZT, MTT, FOLDER, PIXS, CT, TIP = range(14)
     URI_T = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
     DND = Gdk.DragAction.COPY | Gdk.DragAction.MOVE
 
@@ -691,8 +708,9 @@ tooltip label { color: @on_surface; }
             self.pack_start(nav, False, False, 0)
             # file views
             self.store = Gtk.ListStore(str, str, GdkPixbuf.Pixbuf, GObject.TYPE_INT64, float, str, bool, str, str,
-                                       str, str, GdkPixbuf.Pixbuf, str)
+                                       str, str, GdkPixbuf.Pixbuf, str, str)
             self.grid = Gtk.IconView.new_with_model(self.store)
+            self.grid.set_tooltip_column(TIP)
             self.grid.set_pixbuf_column(PIX); self.grid.set_text_column(DISP)
             self.grid.set_item_width(104); self.grid.set_column_spacing(4); self.grid.set_row_spacing(4)
             self.grid.set_item_padding(8); self.grid.set_margin(10)
@@ -703,6 +721,7 @@ tooltip label { color: @on_surface; }
             self.grid.connect("item-activated", lambda v, p: self.activate(p))
             self.grid.connect("selection-changed", lambda *a: self.update_status())
             self.list = Gtk.TreeView(model=self.store, headers_visible=True, enable_search=False)
+            self.list.set_tooltip_column(TIP)
             self.list.set_rubber_banding(True)
             self.list.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
             self.list.connect("row-activated", lambda v, p, c: self.activate(p))
@@ -742,6 +761,7 @@ tooltip label { color: @on_surface; }
             sb.pack_start(self.status_l, False, False, 0); sb.pack_start(self.spin, False, False, 0)
             sb.pack_end(self.status_r, False, False, 0)
             self.pack_start(sb, False, False, 0)
+            self.show_all()            # a Gtk.Stack only switches to children that are shown
             self.apply_view()
             self.go(loc)
 
@@ -825,6 +845,8 @@ tooltip label { color: @on_surface; }
                     for de in it:
                         if not hidden and de.name.startswith("."):
                             continue
+                        if not hidden and path == "/" and de.name in ROOT_HIDE:
+                            continue
                         try:
                             st = de.stat()
                         except OSError:
@@ -896,7 +918,8 @@ tooltip label { color: @on_surface; }
             return [name, name, big, st.st_size if not isdir else -1, mt,
                     "Папка" if isdir else Gio.content_type_get_description(ct), isdir, p,
                     "" if isdir else size_text(st.st_size), when_text(mt),
-                    folder.replace(HOME, "~", 1) if folder.startswith(HOME) else folder, small, ct]
+                    folder.replace(HOME, "~", 1) if folder.startswith(HOME) else folder, small, ct,
+                    GLib.markup_escape_text(ROOT_INFO[p]) if p in ROOT_INFO else None]
 
         def show_entries(self, gen, ents):
             if gen != self.gen:

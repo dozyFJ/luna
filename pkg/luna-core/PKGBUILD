@@ -5,6 +5,7 @@ pkgver=${LUNA_VERSION:-0}
 pkgrel=1
 pkgdesc="LUNA Linux: shell, settings, sign-in screen, update center, themes and tools"
 arch=(any)
+install=luna-core.install
 url="https://github.com/dozyFJ/luna"
 license=(custom)
 depends=(bash python python-gobject python-cairo gtk3 pacman-contrib
