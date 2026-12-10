@@ -4,7 +4,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 dev=${1:-xiaomi-raphael}
-base=https://mirror.postmarketos.org/postmarketos/edge/aarch64
+base=
+for c in master edge main v25.12; do
+  if curl -fsI "https://mirror.postmarketos.org/postmarketos/$c/aarch64/APKINDEX.tar.gz" >/dev/null; then
+    base=https://mirror.postmarketos.org/postmarketos/$c/aarch64; break
+  fi
+done
+[[ -n $base ]] || { echo "no postmarketOS mirror layout matched" >&2; exit 1; }
+echo "mirror: $base"
 w=$PWD/work/boot; out=$PWD/out
 rm -rf "$w"; mkdir -p "$w" "$out"; cd "$w"
 

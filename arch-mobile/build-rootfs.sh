@@ -19,7 +19,7 @@ cp /etc/resolv.conf "$root/etc/resolv.conf"
 
 pk=$(grep -vE '^\s*(#|$)' packages.txt | tr '\n' ' ')
 chroot "$root" /bin/bash -euxc "
-  sed -i 's/^#\?DisableSandbox.*//' /etc/pacman.conf
+  grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf
   pacman-key --init && pacman-key --populate archlinuxarm
   pacman -Syu --noconfirm --needed $pk
   echo luna-mobile > /etc/hostname
