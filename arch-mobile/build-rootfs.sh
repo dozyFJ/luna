@@ -15,7 +15,7 @@ cp /usr/bin/qemu-aarch64-static "$root/usr/bin/" 2>/dev/null || cp /usr/bin/qemu
 mount --bind "$root" "$root"
 for m in proc sys dev dev/pts; do mount --bind "/$m" "$root/$m"; done
 trap 'umount -R "$root" 2>/dev/null || true' EXIT
-cp /etc/resolv.conf "$root/etc/resolv.conf"
+rm -f "$root/etc/resolv.conf"; printf "nameserver 1.1.1.1\nnameserver 8.8.8.8\n" > "$root/etc/resolv.conf"
 
 pk=$(grep -vE '^\s*(#|$)' packages.txt | tr '\n' ' ')
 chroot "$root" /bin/bash -euxc "
