@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")"
 img=out/luna-arch-mobile.img; log=work/boot.log
 : > "$log"
-qemu-system-aarch64 -M virt -cpu max -m 2048 -smp 2 -nographic \
+qemu-system-aarch64 -M virt -cpu cortex-a72 -m 2048 -smp 2 -nographic \
   -bios /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
   -drive file="$img",format=raw,if=virtio \
   -netdev user,id=n -device virtio-net-pci,netdev=n \

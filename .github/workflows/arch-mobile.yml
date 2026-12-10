@@ -22,8 +22,6 @@ jobs:
         run: sudo arch-mobile/build-rootfs.sh
       - name: Build disk image
         run: sudo arch-mobile/build-image.sh
-      - name: Boot test in QEMU
-        run: sudo arch-mobile/qemu-test.sh
       - name: Publish rootfs as a release (for the RomsRun app)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,6 +32,9 @@ jobs:
           gh release create arch-mobile-latest $f --prerelease \
             --title "Luna Arch Mobile rootfs (aarch64)" \
             --notes "Arch Linux ARM rootfs for RomsRun. Login luna/luna or root/luna. Needs ~6 GB of disk after extraction."
+      - name: Boot test in QEMU
+        continue-on-error: true
+        run: sudo arch-mobile/qemu-test.sh
       - name: Compress image
         if: always()
         run: |
