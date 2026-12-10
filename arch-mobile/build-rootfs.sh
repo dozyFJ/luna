@@ -26,6 +26,13 @@ chroot "$root" /bin/bash -euxc "
   systemctl enable NetworkManager sshd greetd bluetooth seatd
   id luna >/dev/null 2>&1 || useradd -m -G wheel,video,input,seat -s /bin/bash luna
   echo 'luna:luna' | chpasswd
+  echo 'root:luna' | chpasswd
+  # phone/VM friendly: no hardware autodetect (the build host is not the target)
+  mkdir -p /etc/mkinitcpio.conf.d
+  printf 'MODULES=(virtio_blk virtio_pci virtio_net ext4 vfat)\nHOOKS=(base udev modconf block filesystems keyboard fsck)\n' > /etc/mkinitcpio.conf.d/luna.conf
+  mkinitcpio -P
+  # the phone only needs Qualcomm firmware
+  for f in amd amdgpu nvidia radeon intel mediatek realtek broadcom atheros cirrus ti other; do pacman -Rdd --noconfirm linux-firmware-\$f || true; done
   echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel
   pacman -Scc --noconfirm
 "

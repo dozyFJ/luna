@@ -8,16 +8,38 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static binfmt-support libarchive-tools curl
+          sudo apt-get install -y qemu-user-static binfmt-support libarchive-tools curl parted dosfstools e2fsprogs grub-efi-arm64-bin qemu-system-arm qemu-efi-aarch64 zstd
       - name: Build rootfs
         run: sudo arch-mobile/build-rootfs.sh
+      - name: Build disk image
+        run: sudo arch-mobile/build-image.sh
+      - name: Boot test in QEMU
+        run: sudo arch-mobile/qemu-test.sh
+      - name: Compress image
+        if: always()
+        run: |
+          df -h /
+          [ -f arch-mobile/out/luna-arch-mobile.img ] && zstd -T0 -3 --rm arch-mobile/out/luna-arch-mobile.img || true
+          ls -lh arch-mobile/out
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: luna-arch-mobile-rootfs
-          path: arch-mobile/out/luna-arch-mobile-rootfs.tar.gz
+          name: luna-arch-mobile
+          path: arch-mobile/out/
+          compression-level: 0
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-log
+          path: arch-mobile/work/boot.log
+          if-no-files-found: ignore
   kernel-probe:
     runs-on: ubuntu-24.04
     steps:
