@@ -30,7 +30,7 @@ jobs:
             u=https://mirror.postmarketos.org/postmarketos/$c/aarch64/APKINDEX.tar.gz
             curl -fsSL -o idx.tgz "$u" || continue
             mkdir -p i_$c && bsdtar -xzf idx.tgz -C i_$c
-            echo "== $c: $(grep -c '^P:' i_$c/APKINDEX) packages"; grep -E '^P:.*raphael' i_$c/APKINDEX || true
+            echo "== $c: $(grep -c '^P:' i_$c/APKINDEX) packages"; grep -E '^P:.*(raphael|xiaomi|sm8150)' i_$c/APKINDEX | head -20 || true
           done
       - name: Fetch raphael kernel and show boot layout
         run: INITRAMFS=/dev/null arch-mobile/build-boot.sh || true

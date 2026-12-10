@@ -35,6 +35,7 @@ cp -a ../airootfs/etc/os-release "$root/etc/os-release" 2>/dev/null || true
 sed -i 's/^NAME=.*/NAME="Luna Arch Mobile"/;s/^PRETTY_NAME=.*/PRETTY_NAME="Luna Arch Mobile"/' "$root/etc/os-release" || true
 mkdir -p "$root/usr/share/backgrounds" && cp -a ../airootfs/usr/share/backgrounds/. "$root/usr/share/backgrounds/" 2>/dev/null || true
 
+echo "=== dtbs in rootfs for raphael/sm8150 ==="; find "$root/boot" "$root/usr/lib/modules" -name "*raphael*" -o -name "sm8150*.dtb" 2>/dev/null | head -20; ls "$root/boot" | head -20; ls "$root/usr/lib/modules"
 rm -f "$root/usr/bin/qemu-aarch64"*
 chroot "$root" /bin/bash -c "gpgconf --homedir /etc/pacman.d/gnupg --kill all" 2>/dev/null || true
 sleep 1
