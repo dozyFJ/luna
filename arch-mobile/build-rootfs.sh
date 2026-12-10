@@ -36,6 +36,8 @@ sed -i 's/^NAME=.*/NAME="Luna Arch Mobile"/;s/^PRETTY_NAME=.*/PRETTY_NAME="Luna 
 mkdir -p "$root/usr/share/backgrounds" && cp -a ../airootfs/usr/share/backgrounds/. "$root/usr/share/backgrounds/" 2>/dev/null || true
 
 rm -f "$root/usr/bin/qemu-aarch64"*
-umount -R "$root"; trap - EXIT
+chroot "$root" /bin/bash -c "gpgconf --homedir /etc/pacman.d/gnupg --kill all" 2>/dev/null || true
+sleep 1
+umount -R -l "$root"; trap - EXIT
 bsdtar -czf "$out/luna-arch-mobile-rootfs.tar.gz" -C "$root" --xattrs .
 ls -lh "$out"
