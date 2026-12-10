@@ -15,7 +15,7 @@ jobs:
       - name: Tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user-static binfmt-support libarchive-tools curl parted dosfstools e2fsprogs grub-efi-arm64-bin qemu-system-arm qemu-efi-aarch64 zstd
+          sudo apt-get install -y qemu-user-static binfmt-support libarchive-tools curl parted dosfstools e2fsprogs qemu-system-arm qemu-efi-aarch64 zstd
       - name: Build rootfs
         run: sudo arch-mobile/build-rootfs.sh
       - name: Build disk image

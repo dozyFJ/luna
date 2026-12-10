@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Turn work/rootfs into a bootable GPT disk image (EFI + ext4). Runs on x86_64 as root.
-# Needs: parted dosfstools e2fsprogs grub-efi-arm64-bin
+# Needs: parted dosfstools e2fsprogs qemu-user-static (grub comes from the rootfs)
 set -euo pipefail
 cd "$(dirname "$0")"
 here=$PWD; root=$here/work/rootfs; out=$here/out; img=$out/luna-arch-mobile.img
@@ -19,8 +19,14 @@ cp -a "$root"/. "$mnt"/
 ru=$(blkid -s UUID -o value "${loop}p2"); eu=$(blkid -s UUID -o value "${loop}p1")
 printf 'UUID=%s / ext4 defaults 0 1\nUUID=%s /boot/efi vfat defaults 0 2\n' "$ru" "$eu" > "$mnt/etc/fstab"
 
-grub-install --target=arm64-efi --efi-directory="$mnt/boot/efi" --boot-directory="$mnt/boot" \
-  --removable --no-nvram --modules="part_gpt ext2 fat" >/dev/null
+# grub-install runs inside the aarch64 chroot (qemu-user) so no arm64 grub is needed on the host
+cp /usr/bin/qemu-aarch64-static "$mnt/usr/bin/" 2>/dev/null || cp /usr/bin/qemu-aarch64 "$mnt/usr/bin/"
+for m in proc sys dev; do mount --bind "/$m" "$mnt/$m"; done
+chroot "$mnt" grub-install --target=arm64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+  --removable --no-nvram --modules="part_gpt ext2 fat"
+for m in dev sys proc; do umount "$mnt/$m"; done
+rm -f "$mnt/usr/bin/qemu-aarch64"*
+mkdir -p "$mnt/boot/grub"
 cat > "$mnt/boot/grub/grub.cfg" <<CFG
 set timeout=2
 menuentry "Luna Arch Mobile" {

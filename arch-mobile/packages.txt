@@ -13,3 +13,5 @@ seatd
 greetd
 bluez
 iio-sensor-proxy
+grub
+efibootmgr
