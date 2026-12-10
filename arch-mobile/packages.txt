@@ -1,0 +1,15 @@
+base
+linux-firmware-qcom
+mkinitcpio
+networkmanager
+openssh
+sudo
+nano
+sway
+foot
+waybar
+mesa
+seatd
+greetd
+bluez
+iio-sensor-proxy

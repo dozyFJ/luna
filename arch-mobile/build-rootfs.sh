@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Build the Luna Arch Mobile rootfs on an x86_64 host (root, qemu-user-static + binfmt, bsdtar).
+set -euo pipefail
+cd "$(dirname "$0")"
+here=$PWD; root=$here/work/rootfs; out=$here/out
+mkdir -p "$here/work" "$out"
+
+tarball=$here/work/ArchLinuxARM-aarch64-latest.tar.gz
+[[ -f $tarball ]] || curl -fL -o "$tarball" http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
+
+rm -rf "$root"; mkdir -p "$root"
+bsdtar -xpf "$tarball" -C "$root"
+cp /usr/bin/qemu-aarch64-static "$root/usr/bin/" 2>/dev/null || cp /usr/bin/qemu-aarch64 "$root/usr/bin/"
+
+mount --bind "$root" "$root"
+for m in proc sys dev dev/pts; do mount --bind "/$m" "$root/$m"; done
+trap 'umount -R "$root" 2>/dev/null || true' EXIT
+cp /etc/resolv.conf "$root/etc/resolv.conf"
+
+pk=$(grep -vE '^\s*(#|$)' packages.txt | tr '\n' ' ')
+chroot "$root" /bin/bash -euxc "
+  sed -i 's/^#\?DisableSandbox.*//' /etc/pacman.conf
+  pacman-key --init && pacman-key --populate archlinuxarm
+  pacman -Syu --noconfirm --needed $pk
+  echo luna-mobile > /etc/hostname
+  systemctl enable NetworkManager sshd greetd bluetooth seatd
+  id luna >/dev/null 2>&1 || useradd -m -G wheel,video,input,seat -s /bin/bash luna
+  echo 'luna:luna' | chpasswd
+  echo '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/wheel
+  pacman -Scc --noconfirm
+"
+
+# Luna look shared with the PC edition: copy the same overlay files that are safe on a phone
+cp -a ../airootfs/etc/os-release "$root/etc/os-release" 2>/dev/null || true
+sed -i 's/^NAME=.*/NAME="Luna Arch Mobile"/;s/^PRETTY_NAME=.*/PRETTY_NAME="Luna Arch Mobile"/' "$root/etc/os-release" || true
+mkdir -p "$root/usr/share/backgrounds" && cp -a ../airootfs/usr/share/backgrounds/. "$root/usr/share/backgrounds/" 2>/dev/null || true
+
+rm -f "$root/usr/bin/qemu-aarch64"*
+umount -R "$root"; trap - EXIT
+bsdtar -czf "$out/luna-arch-mobile-rootfs.tar.gz" -C "$root" --xattrs .
+ls -lh "$out"

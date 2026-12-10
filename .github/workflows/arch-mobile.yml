@@ -1,0 +1,28 @@
+name: arch-mobile
+on:
+  push:
+    branches: [arch-mobile]
+  workflow_dispatch:
+jobs:
+  rootfs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user-static binfmt-support libarchive-tools curl
+      - name: Build rootfs
+        run: sudo arch-mobile/build-rootfs.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luna-arch-mobile-rootfs
+          path: arch-mobile/out/luna-arch-mobile-rootfs.tar.gz
+  kernel-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools curl mkbootimg python3
+      - name: Fetch raphael kernel and show boot layout
+        run: INITRAMFS=/dev/null arch-mobile/build-boot.sh || true
