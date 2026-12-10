@@ -1,4 +1,6 @@
 name: arch-mobile
+permissions:
+  contents: write
 on:
   push:
     branches: [arch-mobile]
@@ -22,11 +24,21 @@ jobs:
         run: sudo arch-mobile/build-image.sh
       - name: Boot test in QEMU
         run: sudo arch-mobile/qemu-test.sh
+      - name: Publish rootfs as a release (for the RomsRun app)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=arch-mobile/out/luna-arch-mobile-rootfs.tar.gz
+          ls -lh $f
+          gh release delete arch-mobile-latest --cleanup-tag -y || true
+          gh release create arch-mobile-latest $f --prerelease \
+            --title "Luna Arch Mobile rootfs (aarch64)" \
+            --notes "Arch Linux ARM rootfs for RomsRun. Login luna/luna or root/luna. Needs ~6 GB of disk after extraction."
       - name: Compress image
         if: always()
         run: |
           df -h /
-          [ -f arch-mobile/out/luna-arch-mobile.img ] && zstd -T0 -3 --rm arch-mobile/out/luna-arch-mobile.img || true
+          [ -f arch-mobile/out/luna-arch-mobile.img ] && sudo zstd -T0 -3 --rm arch-mobile/out/luna-arch-mobile.img || true
           ls -lh arch-mobile/out
       - uses: actions/upload-artifact@v4
         if: always()
