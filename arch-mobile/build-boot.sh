@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 dev=${1:-xiaomi-raphael}
 base=
 for c in master edge main v25.12; do
-  if curl -fsI "https://mirror.postmarketos.org/postmarketos/$c/aarch64/APKINDEX.tar.gz" >/dev/null; then
+  if curl -fsIL "https://mirror.postmarketos.org/postmarketos/$c/aarch64/APKINDEX.tar.gz" >/dev/null; then
     base=https://mirror.postmarketos.org/postmarketos/$c/aarch64; break
   fi
 done
@@ -17,7 +17,17 @@ rm -rf "$w"; mkdir -p "$w" "$out"; cd "$w"
 
 curl -fL -o APKINDEX.tar.gz "$base/APKINDEX.tar.gz"
 bsdtar -xzf APKINDEX.tar.gz APKINDEX
-apk_of() { awk -v p="$1" 'BEGIN{RS="";FS="\n"} {n="";v=""; for(i=1;i<=NF;i++){if($i~/^P:/)n=substr($i,3); if($i~/^V:/)v=substr($i,3)} if(n==p){print p"-"v".apk"; exit}}' APKINDEX; }
+apk_of() { python3 - "$1" <<'PY'
+import sys
+want=sys.argv[1]
+for blk in open('APKINDEX',encoding='utf-8',errors='replace').read().split('\n\n'):
+    d={}
+    for l in blk.splitlines():
+        if len(l)>2 and l[1]==':': d[l[0]]=l[2:]
+    if d.get('P')==want:
+        print(f"{want}-{d['V']}.apk"); break
+PY
+}
 for pkg in "linux-$dev" "device-$dev"; do
   f=$(apk_of "$pkg"); [[ -n $f ]] || { echo "package $pkg not found in postmarketOS index" >&2; exit 1; }
   curl -fL -o "$pkg.apk" "$base/$f"; mkdir -p "$pkg"; bsdtar -xf "$pkg.apk" -C "$pkg" 2>/dev/null || true

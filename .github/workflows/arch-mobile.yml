@@ -23,13 +23,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Tools
-        run: sudo apt-get update && sudo apt-get install -y libarchive-tools curl mkbootimg python3
+        run: sudo apt-get update && sudo apt-get install -y libarchive-tools curl mkbootimg python3 zstd
       - name: Look for raphael packages in the postmarketOS index
         run: |
           for c in master edge main v25.12; do
             u=https://mirror.postmarketos.org/postmarketos/$c/aarch64/APKINDEX.tar.gz
-            curl -fsS -o idx.tgz "$u" || continue
-            mkdir -p i_$c && tar -xzf idx.tgz -C i_$c
+            curl -fsSL -o idx.tgz "$u" || continue
+            mkdir -p i_$c && bsdtar -xzf idx.tgz -C i_$c
             echo "== $c: $(grep -c '^P:' i_$c/APKINDEX) packages"; grep -E '^P:.*raphael' i_$c/APKINDEX || true
           done
       - name: Fetch raphael kernel and show boot layout
