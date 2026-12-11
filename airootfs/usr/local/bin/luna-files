@@ -328,6 +328,11 @@ button:disabled label { color: alpha(@on_surface, 0.32); }
 button label { color: inherit; }
 .iconbtn { min-width: 34px; min-height: 34px; padding: 0; border-radius: 17px; }
 .side { padding: 14px 6px 14px 12px; }
+.side.compact { padding: 14px 6px; }
+.side.compact .navrow { padding: 10px 0; }
+.side.compact .navrow .g { min-width: 0; font-size: 17px; }
+.cmdbar.compact .cmd { padding: 7px 9px; }
+.prog progressbar trough, .prog progressbar progress { min-width: 40px; }
 .brand { font-size: 20px; font-weight: 300; margin: 2px 12px 10px 12px; }
 .navrow { border-radius: 20px; padding: 8px 14px; }
 .navrow .g { color: @on_surface_variant; min-width: 24px; }
@@ -697,12 +702,15 @@ tooltip label { color: @on_surface; }
             self.crumb_box = Gtk.Box()
             ev = Gtk.EventBox(); ev.add(self.crumb_box)
             ev.connect("button-press-event", lambda w, e: (self.edit_path(), True)[1] if e.window == w.get_window() else False)
-            self.path_entry = Gtk.Entry()
+            self.path_entry = Gtk.Entry(width_chars=4)      # grows with the row, never widens the window
             self.path_entry.connect("activate", self.on_path_entry)
             self.path_entry.connect("key-press-event", self.on_path_key)
             self.path_entry.connect("focus-out-event", lambda *a: (self.pstack.set_visible_child_name("crumbs"), False)[1])
             self.pstack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
-            self.pstack.add_named(ev, "crumbs"); self.pstack.add_named(self.path_entry, "entry")
+            self.crumb_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                                   vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_width=True)
+            self.crumb_scroll.add(ev)   # a deep path scrolls (shows its end) instead of widening the window
+            self.pstack.add_named(self.crumb_scroll, "crumbs"); self.pstack.add_named(self.path_entry, "entry")
             cw = css(Gtk.Box(), "crumbs"); cw.pack_start(self.pstack, True, True, 0)
             nav.pack_start(cw, True, True, 6)
             self.pack_start(nav, False, False, 0)
@@ -1025,6 +1033,8 @@ tooltip label { color: @on_surface; }
                 self.crumb_box.pack_start(b, False, False, 0)
             self.crumb_box.show_all()
             self.pstack.set_visible_child_name("crumbs")
+            adj = self.crumb_scroll.get_hadjustment()
+            GLib.timeout_add(80, lambda: (adj.set_value(adj.get_upper()), False)[1])
 
         def edit_path(self):
             p = self.path or self.base
@@ -1175,7 +1185,7 @@ tooltip label { color: @on_surface; }
             hb.pack_start(L(hi, ("h1",)), False, False, 0)
             hb.pack_start(L("Категории", ("h2",)), False, False, 0)
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=10,
-                               row_spacing=10, max_children_per_line=6, min_children_per_line=2)
+                               row_spacing=10, max_children_per_line=6, min_children_per_line=1)
             counts = self.win.cat_counts
             cats = list(CATS) + ([("dl", "Загрузки", G["down"], "")] if DL else [])
             for i, (key, title, glyph, _) in enumerate(cats):
@@ -1207,7 +1217,7 @@ tooltip label { color: @on_surface; }
             if rec:
                 hb.pack_start(L("Недавние", ("h2",)), False, False, 0)
                 rf = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=10, row_spacing=10,
-                                 max_children_per_line=8, min_children_per_line=3, homogeneous=True)
+                                 max_children_per_line=8, min_children_per_line=2, homogeneous=True)
                 for _, p in rec[:8]:
                     rf.add(self.file_tile(p))
                 hb.pack_start(rf, False, False, 0)
@@ -1216,7 +1226,7 @@ tooltip label { color: @on_surface; }
             if qa:
                 hb.pack_start(L("Быстрый доступ", ("h2",)), False, False, 0)
                 qf = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=10, row_spacing=10,
-                                 max_children_per_line=8, min_children_per_line=3, homogeneous=True)
+                                 max_children_per_line=8, min_children_per_line=2, homogeneous=True)
                 for p, name in qa:
                     qf.add(self.file_tile(p, name))
                 hb.pack_start(qf, False, False, 0)
@@ -1328,23 +1338,27 @@ tooltip label { color: @on_surface; }
             # navigation pane
             self.side = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2), "side")
             ss = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); ss.add(self.side); ss.set_size_request(236, -1)
+            self.side_scroll, self.compact, self.side_labels = ss, None, []
+            lunaui.track_width(self, self.fit_width)
             root.pack_start(ss, False, False, 0)
             right = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "content")
             root.pack_start(right, True, True, 0)
             # command bar + search
-            top = css(Gtk.Box(spacing=2), "cmdbar")
+            top = self.cmdbar = css(Gtk.Box(spacing=2), "cmdbar")
             self.cmds = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, hhomogeneous=False)
             norm = Gtk.Box(spacing=2)
             self.b_new = B(G["plus"], "Создать", ("cmd",), self.new_menu, "Создать папку или файл")
             norm.pack_start(self.b_new, False, False, 0)
             norm.pack_start(css(Gtk.Box(), "vsep"), False, False, 0)
-            self.sel_btns = []
+            self.sel_btns, self.narrow_hide = [], []
             for g, tip, cb, cls in ((G["cut"], "Вырезать (Ctrl+X)", lambda: self.copy(True), ()),
                                     (G["copy"], "Копировать (Ctrl+C)", self.copy, ()),
                                     (G["paste"], "Вставить (Ctrl+V)", self.paste, ()),
                                     (G["rename"], "Переименовать (F2)", self.rename, ()),
                                     (G["trash"], "В корзину (Delete)", self.trash, ("danger",))):
                 b = B(g, None, ("cmd",) + cls, cb, tip); norm.pack_start(b, False, False, 0)
+                if g in (G["cut"], G["copy"], G["rename"]):
+                    self.narrow_hide.append(b)
                 if g != G["paste"]:
                     self.sel_btns.append(b)
                 else:
@@ -1353,7 +1367,8 @@ tooltip label { color: @on_surface; }
             norm.pack_start(B(G["sort"], "Сортировка", ("cmd",), self.sort_menu), False, False, 0)
             self.b_view = B(G["grid"], "Вид", ("cmd",), self.view_menu)
             norm.pack_start(self.b_view, False, False, 0)
-            norm.pack_start(B(G["split"], None, ("cmd",), self.toggle_split, "Разделить окно (F3)"), False, False, 0)
+            bs = B(G["split"], None, ("cmd",), self.toggle_split, "Разделить окно (F3)"); norm.pack_start(bs, False, False, 0)
+            self.narrow_hide.append(bs)
             norm.pack_start(B(G["more"], None, ("cmd",), self.more_menu, "Ещё"), False, False, 0)
             self.cmds.add_named(norm, "normal")
             tr = Gtk.Box(spacing=2)
@@ -1364,7 +1379,10 @@ tooltip label { color: @on_surface; }
             tr.pack_start(css(Gtk.Box(), "vsep"), False, False, 0)
             tr.pack_start(B(G["trash"], "Очистить корзину", ("cmd", "danger"), self.empty_trash), False, False, 0)
             self.cmds.add_named(tr, "trash")
-            top.pack_start(self.cmds, False, False, 0)
+            cs = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    propagate_natural_width=True)
+            cs.add(self.cmds)
+            top.pack_start(cs, False, False, 0)
             self.search = Gtk.SearchEntry(placeholder_text="Поиск")
             self.search.set_size_request(260, -1)
             self.search_quiet = False
@@ -1378,7 +1396,7 @@ tooltip label { color: @on_surface; }
             # progress row
             self.prog = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_UP)
             pr = css(Gtk.Box(spacing=12), "prog")
-            self.prog_l = L(); self.prog_l.set_ellipsize(Pango.EllipsizeMode.END); self.prog_l.set_size_request(260, -1)
+            self.prog_l = L(); self.prog_l.set_ellipsize(Pango.EllipsizeMode.END); self.prog_l.set_width_chars(8)
             self.prog_b = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
             pr.pack_start(self.prog_l, False, False, 0); pr.pack_start(self.prog_b, True, True, 0)
             pr.pack_start(B(G["close"], None, ("iconbtn",), self.cancel_jobs, "Отменить"), False, False, 0)
@@ -1501,7 +1519,9 @@ tooltip label { color: @on_surface; }
         def build_side(self):
             clear(self.side)
             self.side_rows = {}
-            self.side.pack_start(L("Luna Файлы", ("brand",)), False, False, 0)
+            self.side_labels = []          # (button or None, label, text) folded away in a narrow window
+            brand = L("Luna Файлы", ("brand",)); self.side.pack_start(brand, False, False, 0)
+            self.side_labels.append((None, brand, None))
 
             def row(glyph, text, loc, menu=None, extra=None):
                 b = css(Gtk.Button(), "navrow")
@@ -1509,8 +1529,10 @@ tooltip label { color: @on_surface; }
                 box.pack_start(L(glyph, ("g",), 0.5), False, False, 0)
                 lab = L(text); lab.set_ellipsize(Pango.EllipsizeMode.END)
                 box.pack_start(lab, True, True, 0)
+                self.side_labels.append((b, lab, text))
                 if extra:
                     box.pack_end(extra, False, False, 0)
+                    self.side_labels.append((None, extra, None))
                 b.add(box)
                 b.connect("clicked", lambda *_: callable(loc) and loc() or (not callable(loc) and self.active.go(loc)))
                 b.drag_dest_set(Gtk.DestDefaults.ALL, URI_T, DND)
@@ -1523,7 +1545,7 @@ tooltip label { color: @on_surface; }
                 return b
 
             row(G["home"], "Главная", "home")
-            self.side.pack_start(L("Быстрый доступ", ("sechead",)), False, False, 0)
+            sh = L("Быстрый доступ", ("sechead",)); self.side.pack_start(sh, False, False, 0); self.side_labels.append((None, sh, None))
             pins = set(self.pins())
             for p, name in self.quick_access():
                 glyph = {DL: G["down"]}.get(p, G["desk"] if SPECIAL.get(p) == "user-desktop" else G["folder"])
@@ -1532,7 +1554,7 @@ tooltip label { color: @on_surface; }
                     row(glyph, name, p, lambda ev, pp=p: self.pin_menu(pp, ev))
                 else:
                     row(glyph, name, p)
-            self.side.pack_start(L("Этот компьютер", ("sechead",)), False, False, 0)
+            sh = L("Этот компьютер", ("sechead",)); self.side.pack_start(sh, False, False, 0); self.side_labels.append((None, sh, None))
             row(G["home"], "Домашняя папка", HOME)
             row(G["pc"], "Файловая система", "/")
             for r, name in self.mount_list():
@@ -1547,8 +1569,40 @@ tooltip label { color: @on_surface; }
             self.side.pack_start(Gtk.Box(), True, True, 0)
             row(G["trash"], "Корзина", "trash", lambda ev: self.trash_side_menu(ev))
             self.side.show_all()
+            if self.compact:
+                self.compact = None; self.fit_width(0)
             if self.active:
                 self.highlight_side(self.active.loc)
+
+        def fit_width(self, width):
+            """Half a screen or less (split screen): the side bar folds to icons,
+            buttons drop their words and the search gets shorter, so nothing is cut off."""
+            level = 2 if width < 560 else 1 if width < 900 else 0     # 1: half a screen, 2: a quarter
+            if level == self.compact:
+                return False
+            self.compact = level
+            compact = level > 0
+            self.side_scroll.set_visible(level < 2)
+            self.search.set_visible(level < 2 or bool(self.search.get_text()))
+            for b in self.narrow_hide:
+                b.set_visible(not compact)
+            for w, c in ((self.side, "side"), (self.cmdbar, "cmdbar")):
+                (w.get_style_context().add_class if compact else w.get_style_context().remove_class)("compact")
+            for b, lab, text in self.side_labels:
+                lab.set_visible(not compact)
+                if b is not None:
+                    box = b.get_child(); box.set_child_packing(box.get_children()[0], compact, compact, 0, Gtk.PackType.START)
+                    b.set_tooltip_text(text if compact else None)
+            self.side_scroll.set_size_request(64 if compact else 236, -1)
+            self.search.set_size_request(120 if compact else 260, -1)
+            words = self.b_new.get_child().get_children()[1:]
+            for wl in words:
+                wl.set_visible(not compact)
+            self.b_new.set_tooltip_text("Создать папку или файл")
+            return False
+
+        def find(self):
+            self.search.set_visible(True); self.search.grab_focus()
 
         def highlight_side(self, loc):
             for k, b in getattr(self, "side_rows", {}).items():
@@ -2036,7 +2090,7 @@ tooltip label { color: @on_surface; }
                 if in_entry and name in ("a", "c", "v", "x", "z"):
                     return False
                 act = {"t": lambda: self.new_tab(pane.loc), "w": lambda: self.close_tab(self.tab),
-                       "l": pane.edit_path, "f": self.search.grab_focus, "h": self.toggle_hidden,
+                       "l": pane.edit_path, "f": self.find, "h": self.toggle_hidden,
                        "c": self.copy, "x": lambda: self.copy(True), "v": self.paste, "a": pane.select_all,
                        "1": lambda: self.set_view("grid"), "2": lambda: self.set_view("list"),
                        "n": (lambda: self.new_folder()) if shift else (lambda: subprocess.Popen([sys.argv[0], pane.path or HOME], start_new_session=True)),

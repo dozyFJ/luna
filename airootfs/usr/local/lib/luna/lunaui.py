@@ -8,9 +8,10 @@ Double-click the header to maximize. The ⋮ menu holds the app's options.
     lunaui.titlebar(win, "Очистка", icon="user-trash-full",
                     menu=[("Проверить снова", win.rescan), None, ("О программе", about)])
 """
+import json, os, subprocess
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, Gdk
+from gi.repository import Gtk, Gdk, GLib
 
 CSS = b"""
 headerbar.luna-head {
@@ -32,6 +33,21 @@ headerbar.luna-head .luna-menu:checked { background: alpha(currentColor, 0.10); 
 headerbar.luna-head .luna-wbtn.close:hover { background: #e5484d; color: #ffffff; }
 """
 
+SNAP_CSS = b"""
+popover.luna-snap { background-color: @surface_container_high; border-radius: 18px; padding: 4px;
+    border: 1px solid alpha(@outline_variant, 0.7); box-shadow: none; }
+.luna-snap-panel { padding: 10px; }
+.luna-snap-panel .snap-title { font-weight: 700; font-size: 13px; color: @on_surface; margin: 0 2px 2px 2px; }
+.luna-snap-panel .snap-hint { font-size: 11.5px; color: @on_surface_variant; margin: 0 2px; }
+.luna-snap-panel .snap-layout { background-color: alpha(@on_surface, 0.06); border-radius: 10px; padding: 4px; }
+.luna-snap-panel .snap-zone { min-width: 0; min-height: 0; padding: 0; border: none; box-shadow: none;
+    border-radius: 6px; background-image: none; background-color: alpha(@on_surface, 0.16); }
+.luna-snap-panel .snap-zone:hover { background-color: @primary; }
+.luna-snap-panel .snap-act { border-radius: 16px; padding: 6px 14px; border: none; box-shadow: none;
+    background-image: none; background-color: alpha(@on_surface, 0.08); color: @on_surface; }
+.luna-snap-panel .snap-act:hover { background-color: alpha(@primary, 0.18); }
+"""
+
 GLYPH = {"menu": "\U000F01D9", "max": "\U000F05AF", "restore": "\U000F05B2", "close": "\U000F05AD"}
 _css_done = [False]
 
@@ -43,6 +59,9 @@ def _load_css():
     p.load_from_data(CSS)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+    q = Gtk.CssProvider()                # the layout panel looks the same in every app: above the app's CSS
+    q.load_from_data(SNAP_CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), q, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
     _css_done[0] = True
 
 
@@ -64,10 +83,10 @@ def titlebar(win, title, icon=None, sub=None, menu=None, extra=None, follow_titl
     left = Gtk.Box(spacing=10)
     if icon:
         left.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR), False, False, 0)
-    t = Gtk.Label(label=title, xalign=0)
+    t = Gtk.Label(label=title, xalign=0, ellipsize=3)          # 3 = END: a narrow tile shortens the title
     t.get_style_context().add_class("luna-title")
     left.pack_start(t, False, False, 0)
-    s = Gtk.Label(label=sub or "", xalign=0)
+    s = Gtk.Label(label=sub or "", xalign=0, ellipsize=3)
     s.get_style_context().add_class("luna-sub")
     left.pack_start(s, False, False, 0)
     hb.pack_start(left)
@@ -79,14 +98,19 @@ def titlebar(win, title, icon=None, sub=None, menu=None, extra=None, follow_titl
     closeb = _btn(GLYPH["close"], "Закрыть", "luna-wbtn", win.close)
     closeb.get_style_context().add_class("close")
     hb.pack_end(closeb)
-    maxb = _btn(GLYPH["max"], "Развернуть", "luna-wbtn", lambda: _toggle_max(win))
+    maxb = _btn(GLYPH["max"], None, "luna-wbtn", lambda: (_toggle_max(win), sync_max()))
     hb.pack_end(maxb)
 
-    def on_state(w, ev):
-        on = bool(ev.new_window_state & Gdk.WindowState.MAXIMIZED)
+    def sync_max():
+        GLib.timeout_add(250, lambda: (set_max(_client(win).get("fullscreen", 0) == 1), False)[1])
+
+    def set_max(on):
         maxb.set_label(GLYPH["restore"] if on else GLYPH["max"])
-        maxb.set_tooltip_text("Свернуть в окно" if on else "Развернуть")
+
+    def on_state(w, ev):
+        set_max(bool(ev.new_window_state & Gdk.WindowState.MAXIMIZED) or _client(win).get("fullscreen", 0) == 1)
     win.connect("window-state-event", on_state)
+    _hover_snap(maxb, win, sync_max)
 
     if menu:
         mb = Gtk.MenuButton(tooltip_text="Параметры", relief=Gtk.ReliefStyle.NONE, can_focus=False)
@@ -114,8 +138,211 @@ def titlebar(win, title, icon=None, sub=None, menu=None, extra=None, follow_titl
 
 
 def _toggle_max(win):
-    gw = win.get_window()
-    if gw and gw.get_state() & Gdk.WindowState.MAXIMIZED:
-        win.unmaximize()
-    else:
-        win.maximize()
+    addr = _client(win).get("address")
+    if addr:
+        maximize(addr)
+    else:                                # not Hyprland: let GTK ask the compositor
+        gw = win.get_window()
+        win.unmaximize() if gw and gw.get_state() & Gdk.WindowState.MAXIMIZED else win.maximize()
+
+
+# ── window layouts («Расположение», Super+Z) ──
+# zones are fractions of the screen's free area: (x, y, w, h)
+LAYOUTS = [
+    [(0, 0, .5, 1), (.5, 0, .5, 1)],
+    [(0, 0, 2 / 3, 1), (2 / 3, 0, 1 / 3, 1)],
+    [(0, 0, 1 / 3, 1), (1 / 3, 0, 1 / 3, 1), (2 / 3, 0, 1 / 3, 1)],
+    [(0, 0, .5, 1), (.5, 0, .5, .5), (.5, .5, .5, .5)],
+    [(0, 0, .5, .5), (.5, 0, .5, .5), (0, .5, .5, .5), (.5, .5, .5, .5)],
+    [(0, 0, 1 / 4, 1), (1 / 4, 0, 1 / 2, 1), (3 / 4, 0, 1 / 4, 1)],
+]
+GAP_OUT, GAP_IN, BORDER = 12, 5, 2       # as in hyprland.lua
+
+
+def hypr_json(what):
+    try:
+        return json.loads(subprocess.run(["hyprctl", what, "-j"], capture_output=True, text=True,
+                                         timeout=2).stdout or "null")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def dispatch(lua):
+    """hyprctl dispatch; True when Hyprland answered ok."""
+    try:
+        r = subprocess.run(["hyprctl", "dispatch", lua], capture_output=True, text=True, timeout=2)
+        return r.stdout.strip() == "ok"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def maximize(addr=None):
+    """Toggle «Развернуть» for window addr (the active one when the address is refused)."""
+    if not (addr and dispatch(f'hl.dsp.window.fullscreen({{ mode = "maximized", window = "address:{addr}" }})')):
+        dispatch('hl.dsp.window.fullscreen({ mode = "maximized" })')
+
+
+def _client(win):
+    """Hyprland's record of this GTK window ({} when not found)."""
+    mine = [c for c in hypr_json("clients") or [] if c.get("pid") == os.getpid()]
+    return ([c for c in mine if c.get("title") == win.get_title()] or mine or [{}])[0]
+
+
+def snap(addr, zone):
+    """Put window `addr` into zone (x, y, w, h fractions) of its screen, floating, gaps like the tiles."""
+    c = next((c for c in hypr_json("clients") or [] if c.get("address") == addr), None)
+    if not c:
+        return
+    mons = hypr_json("monitors") or []
+    m = next((m for m in mons if m.get("id") == c.get("monitor")), mons[0] if mons else None)
+    if not m:
+        return
+    sc = m.get("scale") or 1
+    mw, mh = m["width"] / sc, m["height"] / sc
+    if m.get("transform", 0) % 2:
+        mw, mh = mh, mw
+    rl, rt, rr, rb = (m.get("reserved") or [0, 0, 0, 0])[:4]
+    ax, ay = m["x"] + rl + GAP_OUT, m["y"] + rt + GAP_OUT
+    aw, ah = mw - rl - rr - 2 * GAP_OUT, mh - rt - rb - 2 * GAP_OUT
+    fx, fy, fw, fh = zone
+    x1, y1 = ax + fx * aw, ay + fy * ah
+    x2, y2 = ax + (fx + fw) * aw, ay + (fy + fh) * ah
+    x1 += (GAP_IN if fx > 0.001 else 0) + BORDER
+    y1 += (GAP_IN if fy > 0.001 else 0) + BORDER
+    x2 -= (GAP_IN if fx + fw < 0.999 else 0) + BORDER
+    y2 -= (GAP_IN if fy + fh < 0.999 else 0) + BORDER
+    w = f'window = "address:{addr}"'
+    if c.get("fullscreen", 0) == 1:
+        maximize(addr)
+    elif c.get("fullscreen", 0):
+        dispatch(f"hl.dsp.window.fullscreen({{ {w} }})")
+    dispatch(f'hl.dsp.window.float({{ action = "enable", {w} }})')
+    dispatch(f"hl.dsp.window.resize({{ x = {int(x2 - x1)}, y = {int(y2 - y1)}, {w} }})")
+    dispatch(f"hl.dsp.window.move({{ x = {int(x1)}, y = {int(y1)}, {w} }})")
+
+
+def unsnap(addr):
+    """Back into the tiles."""
+    c = next((c for c in hypr_json("clients") or [] if c.get("address") == addr), {})
+    w = f'window = "address:{addr}"'
+    if c.get("fullscreen", 0) == 1:
+        maximize(addr)
+    dispatch(f'hl.dsp.window.float({{ action = "disable", {w} }})')
+
+
+def snap_panel(get_addr, done=None):
+    """The layout picker: hover a zone, click it. get_addr() -> the window to move; done() after a pick."""
+    _load_css()
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+    box.get_style_context().add_class("luna-snap-panel")
+    t = Gtk.Label(label="Расположение", xalign=0); t.get_style_context().add_class("snap-title")
+    box.pack_start(t, False, False, 0)
+    grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=3, min_children_per_line=3,
+                       column_spacing=10, row_spacing=10, homogeneous=True)
+    W, H = 104, 64
+
+    def pick(fn):
+        a = get_addr()
+        if done:
+            done()
+        if a:
+            GLib.timeout_add(60, lambda: (fn(a), False)[1])   # after the panel has gone
+
+    for lay in LAYOUTS:
+        fr = Gtk.Box(); fr.get_style_context().add_class("snap-layout")
+        fx = Gtk.Fixed(); fx.set_size_request(W, H)
+        for z in lay:
+            b = Gtk.Button(can_focus=False, relief=Gtk.ReliefStyle.NONE)
+            b.get_style_context().add_class("snap-zone")
+            g = 2
+            b.set_size_request(int(z[2] * W) - 2 * g, int(z[3] * H) - 2 * g)
+            b.connect("clicked", lambda _b, zz=z: pick(lambda a: snap(a, zz)))
+            fx.put(b, int(z[0] * W) + g, int(z[1] * H) + g)
+        fr.pack_start(fx, False, False, 0)
+        grid.add(fr)
+    for ch in grid.get_children():
+        ch.set_can_focus(False)
+    box.pack_start(grid, False, False, 0)
+    acts = Gtk.Box(spacing=8)
+    for text, fn in (("Развернуть", maximize),
+                     ("Обратно в мозаику", unsnap)):
+        b = Gtk.Button(label=text, can_focus=False); b.get_style_context().add_class("snap-act")
+        b.connect("clicked", lambda _b, f=fn: pick(f))
+        acts.pack_start(b, False, False, 0)
+    box.pack_start(acts, False, False, 0)
+    hint = Gtk.Label(label="Super + Z — это меню для любого окна", xalign=0); hint.get_style_context().add_class("snap-hint")
+    box.pack_start(hint, False, False, 0)
+    box.show_all()
+    return box
+
+
+def _hover_snap(btn, win, after=None):
+    """Rest the pointer on ▢ (or right-click it): the layout panel drops down."""
+    timer, pop = [None], [None]
+
+    def open_panel(*_):
+        timer[0] = None
+        if pop[0] and pop[0].get_visible():
+            return False
+        c = _client(win)
+        if c.get("address") and (win.get_allocated_width() < 470 or win.get_allocated_height() < 380):
+            # a GTK 3 popover can't take clicks outside a small window: show the panel on the overlay
+            x, y = btn.translate_coordinates(win, btn.get_allocated_width() // 2, btn.get_allocated_height())
+            ax, ay = c.get("at", [0, 0])
+            subprocess.Popen(["luna-snap", "--address", c["address"], "--at", f"{ax + x},{ay + y}"],
+                             start_new_session=True)
+            if after:
+                GLib.timeout_add(900, lambda: (after(), False)[1])
+            return False
+        p = Gtk.Popover(relative_to=btn, position=Gtk.PositionType.BOTTOM)
+        p.get_style_context().add_class("luna-snap")
+        p.add(snap_panel(lambda: _client(win).get("address"), lambda: (p.popdown(), after and after())))
+        pop[0] = p
+        p.popup()
+        return False
+
+    def enter(*_):
+        if timer[0] is None:
+            timer[0] = GLib.timeout_add(550, open_panel)
+
+    def leave(*_):
+        if timer[0] is not None:
+            GLib.source_remove(timer[0]); timer[0] = None
+
+    btn.connect("enter-notify-event", lambda *a: (enter(), False)[1])
+    btn.connect("leave-notify-event", lambda *a: (leave(), False)[1])
+    btn.connect("button-press-event", lambda w, ev: ev.button == 3 and (open_panel(), True)[1])
+    btn.connect("clicked", lambda *a: leave())          # a click maximizes; no panel after it
+
+
+def track_width(win, cb):
+    """Call cb(width) when the window's width may have changed.
+    GTK never allocates less than the window's minimum, so a split-screen tile narrower
+    than that would only show a cut-off window: ask Hyprland how wide the tile really is."""
+    pending = [None]
+
+    def check():
+        pending[0] = None
+        w = win.get_allocated_width()
+        tile = None
+        try:
+            out = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=1).stdout
+            mine = [c for c in json.loads(out or "[]") if c.get("pid") == os.getpid()]
+            mine = [c for c in mine if c.get("title") == win.get_title()] or mine
+            if mine:
+                tile = [int(v) for v in mine[0]["size"]]
+                w = min(w, tile[0])
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            pass
+        cb(w)
+        if tile and win.get_allocated_width() > tile[0]:
+            # the content just got narrower: GTK keeps the old, too wide size until asked
+            GLib.idle_add(lambda: (win.resize(*tile), False)[1])
+        return False
+
+    def poke(*_):
+        if pending[0] is None:
+            pending[0] = GLib.timeout_add(150, check)
+        return False
+    win.connect("size-allocate", poke)
+    win.connect("configure-event", poke)

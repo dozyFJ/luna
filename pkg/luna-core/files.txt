@@ -33,3 +33,4 @@ etc/systemd/system/luna-boottime.service
 usr/local/bin/luna-icons
 usr/share/icons/hicolor/scalable/apps/luna-*.svg
 usr/local/bin/luna-nopass
+usr/local/bin/luna-snap

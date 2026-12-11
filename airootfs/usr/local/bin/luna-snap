@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""luna-snap — window layouts for the active window (Super + Z), like Windows' snap layouts.
+
+A small panel in the middle of the screen: hover a zone, click it, the window goes there.
+Works for any app (Firefox, the terminal...). Our own apps also show it under ▢ in the title bar.
+Esc or a click elsewhere closes it.
+"""
+import os
+import sys
+
+sys.path.insert(0, "/usr/local/lib/luna")
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gtk, Gdk, GLib, GtkLayerShell as LS
+import lunaui
+
+CFG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+BASE = ("@define-color surface #F6FAFE; @define-color surface_container #EAEEF2; "
+        "@define-color surface_container_high #E4E9ED; @define-color on_surface #171C1F; "
+        "@define-color on_surface_variant #40484C; @define-color primary #006782; "
+        "@define-color outline_variant #C0C8CC;")
+CSS = """
+window.luna-snap-win { background: transparent; }
+.luna-snap-card { background-color: @surface_container_high; border-radius: 22px;
+    border: 1px solid alpha(@outline_variant, 0.7); padding: 6px; }
+"""
+
+
+def main():
+    args = sys.argv[1:]
+    opt = lambda k: args[args.index(k) + 1] if k in args and args.index(k) + 1 < len(args) else None
+    addr = opt("--address") or (lunaui.hypr_json("activewindow") or {}).get("address")
+    at = opt("--at")          # "x,y": under the title bar button that asked (else: middle of the screen)
+    if not addr:
+        return 0
+    css = BASE
+    try:
+        css += "\n" + open(f"{CFG}/waybar/colors.css", encoding="utf-8").read()
+    except OSError:
+        pass
+    p = Gtk.CssProvider()
+    try:
+        p.load_from_data((css + CSS).encode())
+    except GLib.Error:
+        p.load_from_data((BASE + CSS).encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+
+    win = Gtk.Window(); win.get_style_context().add_class("luna-snap-win")
+    LS.init_for_window(win)
+    LS.set_namespace(win, "luna-snap")
+    LS.set_layer(win, LS.Layer.OVERLAY)
+    LS.set_keyboard_mode(win, LS.KeyboardMode.EXCLUSIVE)
+    # whole screen, transparent: a click outside the card closes it
+    for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+        LS.set_anchor(win, e, True)
+    LS.set_exclusive_zone(win, -1)
+    screen = win.get_screen(); vis = screen.get_rgba_visual()
+    if vis:
+        win.set_visual(vis)
+    win.set_app_paintable(True)
+
+    ev = Gtk.EventBox(); win.add(ev)
+    card = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+    if at:
+        try:
+            x, y = (int(float(v)) for v in at.split(","))
+            mons = lunaui.hypr_json("monitors") or []
+            m = next((m for m in mons if m["x"] <= x < m["x"] + m["width"] / (m.get("scale") or 1)
+                      and m["y"] <= y < m["y"] + m["height"] / (m.get("scale") or 1)), mons[0] if mons else None)
+            if m:
+                sc = m.get("scale") or 1
+                mw, mh = m["width"] / sc, m["height"] / sc
+                cw, ch = 400, 300                      # about the card's size
+                left = min(max(8, x - m["x"] - cw // 2), mw - cw - 8)
+                top = min(max(8, y - m["y"] + 6), mh - ch - 8)
+                card.set_halign(Gtk.Align.START); card.set_valign(Gtk.Align.START)
+                card.set_margin_start(int(left)); card.set_margin_top(int(top))
+        except (ValueError, KeyError, TypeError):
+            pass
+    card.get_style_context().add_class("luna-snap-card")
+    card.pack_start(lunaui.snap_panel(lambda: addr, win.destroy), False, False, 0)
+    stop = Gtk.EventBox(); stop.add(card)          # clicks on the card stay on the card
+    stop.connect("button-press-event", lambda *a: True)
+    ev.add(stop)
+    ev.connect("button-press-event", lambda *a: (win.destroy(), True)[1])
+    win.connect("key-press-event", lambda w, e: e.keyval == Gdk.KEY_Escape and (win.destroy(), True)[1])
+    win.connect("destroy", lambda *a: GLib.timeout_add(400, Gtk.main_quit))   # let the pick run first
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
