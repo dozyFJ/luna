@@ -993,7 +993,7 @@ tooltip label { color: @on_surface; }
                                 f"{m.get('width')}×{m.get('height')} · {round(m.get('refreshRate', 60))} Гц · масштаб {m.get('scale')}"))
                 rows += self.mode_rows(m)
             rows.append(row(G["eye"], "Масштаб", "Размер текста и окон. 150% — как на планшете 1920×1200",
-                            choice([("1", "100%"), ("1.25", "125%"), ("1.5", "150%"), ("1.75", "175%"), ("2", "200%")],
+                            choice([("0.8", "80%"), ("1", "100%"), ("1.25", "125%"), ("1.5", "150%"), ("1.75", "175%"), ("2", "200%")],
                                    scale, self.set_scale)))
             b = brightness()
             if b is not None:

@@ -20,15 +20,15 @@ end
 local lite = readline(home .. "/.config/luna/perf") == "on"
 local k = lite and 0.6 or 1          -- animation time factor
 
-local terminal = "kitty -1"          -- single instance: new windows open instantly
+local terminal = "kitty -1 --session ~/.config/kitty/luna.session"   -- single instance: new windows open instantly
 local launcher = "fuzzel"
 local files    = "luna-files"
 local browser  = "firefox"
 
 -- the taskbar (Waybar) reserves its own ~68 px at the bottom
--- display scale from Settings (~/.config/luna/scale: 1, 1.25, 1.5, 1.75, 2)
+-- display scale from Settings (~/.config/luna/scale: 0.8, 1, 1.25, 1.5, 1.75, 2)
 local scale = tonumber((readline(home .. "/.config/luna/scale") or ""):match("^%d+%.?%d*$") or "1") or 1
-if scale < 1 or scale > 3 then scale = 1 end
+if scale < 0.5 or scale > 3 then scale = 1 end
 -- resolution / refresh rate per screen from Settings (~/.config/luna/monitors: "NAME WxH@RATE")
 local modes = {}
 do

@@ -367,7 +367,7 @@ rgba() {  # rgba RRGGBB alpha -> rgba(r, g, b, a)
 # class | command | icon name | title
 PINS="luna-files|luna-files|system-file-manager|Файлы
 firefox|firefox|firefox|Firefox
-kitty|kitty -1|kitty|Терминал"
+kitty|kitty -1 --session ~/.config/kitty/luna.session|kitty|Терминал"
 RUNF="${XDG_RUNTIME_DIR:-/tmp}/luna-clients"
 
 pin_field() { echo "$PINS" | awk -F'|' -v c="$1" -v f="$2" '$1==c {print $f}'; }
@@ -461,7 +461,7 @@ app_icon_name() {  # window class -> icon name from its .desktop file
 }
 
 slot_svg() {  # $1 key, $2 icon name, $3 state off|run|active -> svg path
-    local out="$SLOTD/svg/$1-$3-$SLOT_PRIMARY-i.svg" ico body
+    local out="$SLOTD/svg/$1-$3-$SLOT_PRIMARY-$SLOT_TILE-j.svg" ico body
     [ -f "$out" ] && { echo "$out"; return; }
     mkdir -p "$SLOTD/svg"
     if [ -f "$2" ]; then ico=$2; else ico=$(icon_path "$2"); fi
@@ -472,13 +472,13 @@ slot_svg() {  # $1 key, $2 icon name, $3 state off|run|active -> svg path
     fi
     {
         echo '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="76" height="64" viewBox="0 0 76 64">'
-        [ "$3" = active ] && echo "<rect x=\"8\" y=\"2\" width=\"60\" height=\"60\" rx=\"16\" fill=\"#$SLOT_PRIMARY\" fill-opacity=\".20\"/>"
-        echo '<g transform="translate(17 6) scale(0.66)">'
+        [ "$3" = active ] && echo "<rect x=\"8\" y=\"2\" width=\"60\" height=\"60\" rx=\"18\" fill=\"#$SLOT_TILE\"/>"
+        echo '<g transform="translate(12.4 6.4) scale(0.8)">'
         echo "$body"
         echo '</g>'
         case $3 in
-            active) echo "<rect x=\"26\" y=\"57\" width=\"24\" height=\"5\" rx=\"2.5\" fill=\"#$SLOT_PRIMARY\"/>" ;;
-            run)    echo "<rect x=\"33\" y=\"57\" width=\"10\" height=\"5\" rx=\"2.5\" fill=\"#$SLOT_PRIMARY\" fill-opacity=\".75\"/>" ;;
+            active) echo "<rect x=\"26\" y=\"59\" width=\"24\" height=\"4\" rx=\"2\" fill=\"#$SLOT_PRIMARY\"/>" ;;
+            run)    echo "<rect x=\"33\" y=\"59\" width=\"10\" height=\"4\" rx=\"2\" fill=\"#$SLOT_PRIMARY\" fill-opacity=\".75\"/>" ;;
         esac
         echo '</svg>'
     } > "$out"
@@ -491,6 +491,8 @@ slots_render() {  # $1: clients json (optional)
     active=$(hyprctl activewindow -j 2>/dev/null | jq -r '.class // ""'); active=${active,,}
     SLOT_PRIMARY=$(sed -n 's/^@define-color primary #\([0-9A-Fa-f]\{6\}\);.*/\1/p' "$CFG/waybar/colors.css" 2>/dev/null | head -n1)
     SLOT_PRIMARY=${SLOT_PRIMARY:-84D2E8}
+    SLOT_TILE=$(sed -n 's/^@define-color secondary_container #\([0-9A-Fa-f]\{6\}\);.*/\1/p' "$CFG/waybar/colors.css" 2>/dev/null | head -n1)
+    SLOT_TILE=${SLOT_TILE:-254B5C}
     mkdir -p "$SLOTD"
     [ -f "$SLOTD/blank.svg" ] || echo '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="64"/>' > "$SLOTD/blank.svg"
     # pinned first (in PINS order), then every other running app once, in window order
@@ -974,7 +976,7 @@ desk() {
 
 # ── Hot edges: rest the pointer on a screen edge ──────────────────
 #   left / right edge → previous / next desktop (EDGE_SWITCH=0 turns it off)
-#   top edge          → control centre shade slides down (TOP_SHADE=0 turns it off)
+#   top edge          → control centre (off; TOP_SHADE=1 turns it on)
 edges() {
     local left right x y armed=1 hold=0 tarmed=1 thold=0 tick=0 need tneed top mons=() m mx mx2 my
     need=$(( ${EDGE_DELAY_MS:-350} / 100 ))
@@ -983,8 +985,8 @@ edges() {
         if (( tick % 50 == 0 )); then        # refresh layout every 5 s
             . "$CONF"
             read -r left right < <(hyprctl monitors -j 2>/dev/null |
-                jq -r '[min_by(.x).x, (max_by(.x + .width) | .x + .width - 1)] | @tsv')
-            mapfile -t mons < <(hyprctl monitors -j 2>/dev/null | jq -r '.[] | "\(.x) \(.x + .width) \(.y)"')
+                jq -r '[min_by(.x).x, (map(.x + (.width / .scale | floor)) | max) - 1] | @tsv')
+            mapfile -t mons < <(hyprctl monitors -j 2>/dev/null | jq -r '.[] | "\(.x) \(.x + (.width / .scale | floor)) \(.y)"')
         fi
         (( tick++ ))
         [ -n "${left:-}" ] || continue
@@ -997,7 +999,7 @@ edges() {
             read -r mx mx2 my <<< "$m"
             (( x >= mx && x < mx2 )) && { top=$my; break; }
         done
-        if [ "${TOP_SHADE:-1}" = 1 ] && [ -n "$top" ] && (( y <= top && x > left + 40 && x < right - 40 )); then
+        if [ "${TOP_SHADE:-0}" = 1 ] && [ -n "$top" ] && (( y <= top && x > left + 40 && x < right - 40 )); then
             (( thold++ ))
             if (( tarmed && thold >= tneed )); then
                 tarmed=0
@@ -1155,7 +1157,7 @@ SKEL=/usr/share/luna/skel
 # Waybar's config includes this file for its module lists: how many app slots, and
 # whether Search, the desktops tile and the input language show.
 bar_write() {
-    local n i apps="" left='"image#start"' right='"tray"'
+    local n i apps="" left='"image#start"' right='"group/hidden"'
     n=$(slot_count)
     for ((i = 0; i < n; i++)); do apps+=", \"image#app$i\""; done
     [ "${BAR_SEARCH:-1}" = 0 ] || left+=', "custom/search"'
@@ -1166,8 +1168,8 @@ bar_write() {
     cat > "$STATE/waybar-modules.jsonc" <<EOF
 // generated by luna (Settings › Персонализация › Панель задач) — do not edit
 {
-    "modules-left": [$left],
-    "modules-center": ["custom/apps-prev"$apps, "custom/apps-next"],
+    "modules-left": [$left, "custom/apps-prev"$apps, "custom/apps-next"],
+    "modules-center": [],
     "modules-right": [$right]
 }
 EOF
@@ -1212,6 +1214,8 @@ screen_cmd() {  # luna screen off|on — every monitor
     hyprctl dispatch "hl.dsp.dpms({ action = \"$a\" })" >/dev/null 2>&1
 }
 
+# replace in one step: Hyprland re-reads its config the moment it changes and must never find it missing
+put_file() { install -Dm644 "$1" "$2.new" && mv -f "$2.new" "$2"; }
 skel_sync() {
     local sums="$CFG/luna/skel.sums" f rel new old mine changed=0
     [ -d "$SKEL" ] || return 0
@@ -1226,10 +1230,10 @@ skel_sync() {
             if [ "$mine" != "$new" ]; then
                 [ -n "$old" ] && [ "$mine" != "$old" ] && cp -f "$HOME/$rel" "$HOME/$rel.bak"
                 [ -z "$old" ] && cp -f "$HOME/$rel" "$HOME/$rel.bak"
-                install -Dm644 "$f" "$HOME/$rel"; changed=1
+                put_file "$f" "$HOME/$rel"; changed=1
             fi
         else
-            install -Dm644 "$f" "$HOME/$rel"; changed=1
+            put_file "$f" "$HOME/$rel"; changed=1
         fi
         awk -v r="$rel" '$2 != r' "$sums" > "$sums.tmp"; echo "$new $rel" >> "$sums.tmp"; mv -f "$sums.tmp" "$sums"
     done < <(find "$SKEL" -type f -print0)

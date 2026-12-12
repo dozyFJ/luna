@@ -2,7 +2,7 @@
 """luna-shell — LUNA side panel and control centre (GTK3 + layer-shell).
 
   luna-shell toggle sidebar   left panel: clock, calendar, events, notifications
-  luna-shell toggle cc        control centre: shade from the top edge (or rest the pointer there)
+  luna-shell toggle cc        control centre: bottom right, over the network / sound icons
   luna-shell toggle start     Start menu: search, pinned apps, all apps, recent, power
   luna-shell toggle desks     desktops slider at the right edge (Super+Tab)
   luna-shell hide | reload    hide both | re-read theme colours
@@ -173,7 +173,7 @@ window { background-color: transparent; }
 .card.shade { border-top: none; border-radius: 0 0 30px 30px; padding-top: 16px; }
 .card.qs { padding: 0; }
 .qsbody { padding: 4px 2px 14px 2px; }
-.qspill { background-color: alpha(@on_surface, 0.09); border: 1px solid alpha(@on_surface, 0.07); border-radius: 14px; min-height: 50px; }
+.qspill { background-color: @glass_soft; border: 1px solid alpha(@on_surface, 0.07); border-radius: 14px; min-height: 50px; }
 .qspill button { border-radius: 14px; min-height: 50px; padding: 0; }
 .qspill.split .qsmain { border-radius: 14px 0 0 14px; }
 .qspill .qsmore { border-radius: 0 14px 14px 0; min-width: 30px; border-left: 1px solid alpha(@on_surface, 0.10); }
@@ -184,7 +184,7 @@ window { background-color: transparent; }
 .qspill.on button:hover { background-color: alpha(@on_primary, 0.12); }
 .qslabel { font-size: 12px; }
 .qspower { background-color: @glass_soft; border-radius: 14px; padding: 10px 6px; }
-.qsfoot { background-color: alpha(black, 0.16); border-radius: 18px; padding: 6px 10px 6px 14px;
+.qsfoot { background-color: @glass_soft; border-radius: 18px; padding: 6px 10px 6px 14px;
           border-top: 1px solid alpha(@on_surface, 0.08); }
 .shadetime { font-size: 30px; font-weight: 300; }
 .card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
@@ -203,6 +203,7 @@ button:hover { background-color: alpha(@primary, 0.16); }
 button label { color: inherit; }
 .icon { font-size: 16px; }
 .iconbtn { min-width: 36px; min-height: 36px; padding: 0; border-radius: 18px; }
+.iconbtn:disabled { opacity: 0.3; }
 .tile { background-color: @glass_soft; border-radius: 20px; padding: 12px 14px; }
 .tile:hover { background-color: alpha(@primary, 0.20); }
 .tile.on { background-color: @primary; }
@@ -245,7 +246,7 @@ entry:focus { box-shadow: inset 0 0 0 2px @primary; }
 .badge { background-color: @primary; color: @on_primary; border-radius: 99px; min-width: 18px;
          font-size: 10px; font-weight: 700; padding: 0 5px; }
 .hubhead { padding: 2px 4px 0 4px; }
-#backdrop-start { background-color: alpha(black, 0.10); }
+#backdrop-start, #backdrop-search { background-color: alpha(black, 0.10); }
 .startcard { padding: 22px 22px 14px 22px; }
 entry.bigsearch { min-height: 46px; border-radius: 23px; font-size: 14px; }
 entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
@@ -254,6 +255,32 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 .apptile label { font-size: 12px; }
 .approw { padding: 7px 12px; border-radius: 16px; }
 .approw.first { background-color: alpha(@primary, 0.14); }
+.rail { padding: 6px 14px; border-radius: 99px; background-color: @glass_soft; }
+.rail .icon { font-size: 14px; }
+.raillabel { font-size: 12px; }
+.rail.on { background-color: @primary; }
+.rail.on label { color: @on_primary; }
+.folder { background-color: @glass_soft; border: 1px solid alpha(@on_surface, 0.07); border-radius: 20px; }
+.chip { padding: 7px 14px; border-radius: 99px; background-color: @glass; }
+.bento { background-color: @glass_soft; border-radius: 22px; padding: 10px; }
+.bento:hover { background-color: alpha(@primary, 0.20); }
+.bento.plain { padding: 8px 8px 6px 8px; } .bento.plain:hover { background-color: @glass_soft; }
+.bento.plain > label { margin-left: 8px; }
+.bento.hero { background-color: @secondary_container; }
+.bento.hero label { color: @on_secondary_container; }
+.bento.today { background-color: @primary; padding: 10px 18px; }
+.bento.today label { color: @on_primary; }
+.bentoday { font-size: 46px; font-weight: 300; }
+.bentoicon { font-size: 28px; color: @primary; }
+.preview { background-color: @surface_container; border-radius: 22px; padding: 8px; }
+.pvcard { border-radius: 16px; } .pvcard > box { padding: 8px; }
+.pvcard.on { background-color: @secondary_container; } .pvcard.on label { color: @on_secondary_container; }
+.pvclose { padding: 0 7px; min-height: 24px; border-radius: 12px; }
+.pvclose:hover { background-color: alpha(@error, 0.35); }
+.pvname { padding: 2px 10px; }
+.topapp { background-color: @glass_soft; border-radius: 18px; padding: 14px 4px 12px 4px; }
+.topapp:hover { background-color: alpha(@primary, 0.20); }
+flowboxchild { padding: 0; }
 .letter { font-size: 13px; font-weight: 600; color: @primary; margin: 10px 12px 2px 12px; }
 .startfoot { background-color: @glass_soft; border-radius: 22px; padding: 8px 8px 8px 10px; }
 .pill-flat { padding: 4px 14px 4px 4px; border-radius: 22px; }
@@ -546,14 +573,17 @@ undershoot, overshoot { background: none; }
             weeks = calendar.Calendar(0).monthdatescalendar(self.view.year, self.view.month)
             for r, week in enumerate(weeks):
                 for c, day in enumerate(week):
-                    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-                    box.pack_start(L(str(day.day), (), 0.5), False, False, 0)
-                    box.pack_start(L("●" if events.get(day.isoformat()) else " ", ("dot",), 0.5), False, False, 0)
+                    box = Gtk.Overlay()              # the number dead centre, the dot under it
+                    box.add(L(str(day.day), (), 0.5))
+                    if events.get(day.isoformat()):
+                        dot = L("●", ("dot",), 0.5); dot.set_valign(Gtk.Align.END)
+                        box.add_overlay(dot)
                     cls = ["day"]
                     if day.month != self.view.month: cls.append("other")
                     if day == today: cls.append("today")
                     elif day == self.sel: cls.append("sel")
                     b = B(box, cls, (lambda d=day: self.pick(d)))
+                    b.set_halign(Gtk.Align.CENTER); b.set_valign(Gtk.Align.CENTER)   # a circle, not an oval
                     self.grid.attach(b, c, r + 1, 1, 1)
             self.grid.show_all()
 
@@ -619,8 +649,7 @@ undershoot, overshoot { background: none; }
     # ── control centre: tiles, sliders, power profile, session ──
     class ControlCentre(Page):
         """Quick settings in the Windows 11 layout (3×3 buttons with labels under them,
-        brightness and volume sliders, battery + settings + power strip at the bottom),
-        hanging from the top edge and sliding down like a phone shade."""
+        brightness and volume sliders, battery + settings + power strip at the bottom)."""
         BT = "\U000f00af"
 
         def __init__(self, host):
@@ -790,23 +819,37 @@ undershoot, overshoot { background: none; }
             if not self._quiet:
                 self._later("bri", f"brightnessctl -q set {int(s.get_value())}%")
 
-    # ── left panel: notifications · quick settings · calendar, slides in from the left ──
+    class Control(Panel):
+        """The control centre's own flyout: bottom right, over the network / sound icons."""
+        def __init__(self):
+            super().__init__("cc", Gtk.Align.END, Gtk.Align.END, 372, slide=Gtk.RevealerTransitionType.SLIDE_UP)
+            self.qs = ControlCentre(self)
+            self.card.pack_start(self.qs.card, False, False, 0)
+
+        def refresh(self):
+            self.qs.refresh()
+
+        def open_panel(self, hover=False):
+            super().open_panel()             # never by hover: the pointer isn't near it
+
+        def after_show(self):
+            self.qs.after_show()
+
+    # ── left panel: notifications · calendar, slides in from the left ──
     class Hub(Panel):
         TABS = (("notif", "\U000f009a", "Уведомления"),
-                ("cc", "\U000f062e", "Управление"),
                 ("cal", "\U000f00ed", "Календарь"))
 
         def __init__(self):
             super().__init__("sidebar", Gtk.Align.START, Gtk.Align.FILL, 404,
                              slide=Gtk.RevealerTransitionType.SLIDE_RIGHT)
             self.side = Sidebar(self)
-            self.qs = ControlCentre(self)
             self.tab = "notif"
 
             head = Gtk.Box(spacing=6)
             head.get_style_context().add_class("hubhead")
             head.pack_start(self.side.head, True, True, 0)
-            head.pack_start(B(I["gear"], ("iconbtn",), lambda: self.qs.do("luna-settings"), "Все настройки"),
+            head.pack_start(B(I["gear"], ("iconbtn",), lambda: (self.close_panel(), run("luna-settings")), "Все настройки"),
                             False, False, 0)
             self.card.pack_start(head, False, False, 0)
 
@@ -829,9 +872,6 @@ undershoot, overshoot { background: none; }
             self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
                                    transition_duration=180, vhomogeneous=False)
             self.stack.add_named(self.side.nf_page, "notif")
-            cc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
-            cc.add(self.qs.card)
-            self.stack.add_named(cc, "cc")
             self.stack.add_named(self.side.cal_page, "cal")
             self.card.pack_start(self.stack, True, True, 0)
 
@@ -848,16 +888,51 @@ undershoot, overshoot { background: none; }
             self.badge.set_visible(n > 0)
 
         def refresh(self):
-            self.side.refresh(); self.qs.refresh(); self.update_badge()
+            self.side.refresh(); self.update_badge()
 
         def open_panel(self, hover=False, tab=None):
             super().open_panel(hover)
             self.set_tab(tab or self.tab)
 
-        def after_show(self):
-            self.qs.after_show()
-
     # ── Start menu: search, pinned grid, all apps, recent, user + power ──
+    # categories on the left → folders → apps. An app goes to the first rule it matches
+    # (freedesktop Categories=), so the specific rules come before the broad ones.
+    CATS = {"net": ("\uf0ac", "Интернет"), "media": ("\uf008", "Медиа"), "office": ("\uf0b1", "Работа"),
+            "games": ("\uf11b", "Игры"), "dev": ("\uf121", "Код"), "other": ("\uf17a", "EXE и APK"),
+            "system": ("\uf013", "Система")}
+    # helpers that come along with libraries and nobody starts from a menu
+    JUNK = {"qv4l2.desktop", "qvidcap.desktop", "xgps.desktop", "xgpsspeed.desktop", "avahi-discover.desktop",
+            "bssh.desktop", "bvnc.desktop", "lstopo.desktop", "cmake-gui.desktop", "electron.desktop"}
+    if not os.path.isdir("/run/archiso"):
+        JUNK.add("luna-install.desktop")             # the installer is for the live image
+    OWN = {"Waydroid.desktop": ("other", "Android"), "luna-android.desktop": ("other", "Android"),
+           "luna-compat-manager.desktop": ("other", "Windows"), "winetricks.desktop": ("other", "Windows"),
+           "org.pulseaudio.pavucontrol.desktop": ("media", "Музыка и звук")}
+    RULES = (("net", "Браузеры", {"WebBrowser"}),
+             ("net", "Общение", {"InstantMessaging", "Chat", "Email", "VideoConference", "IRCClient", "Telephony"}),
+             ("games", "Эмуляторы", {"Emulator"}), ("games", "Игры", {"Game"}),
+             ("system", "Терминал", {"TerminalEmulator"}), ("system", "Монитор", {"Monitor"}),
+             ("system", "Файлы", {"FileManager", "FileTools", "Filesystem", "Archiving", "Compression"}),
+             ("system", "Настройки", {"Settings", "DesktopSettings", "HardwareSettings", "PackageManager"}),
+             ("office", "Текст", {"TextEditor", "WordProcessor"}),
+             ("dev", "Разработка", {"Development", "IDE"}),
+             ("media", "Музыка и звук", {"Audio", "Music", "Mixer"}), ("media", "Видео", {"Video", "AudioVideo", "Player", "TV"}),
+             ("office", "Документы", {"Office", "Viewer"}), ("media", "Фото и графика", {"Graphics", "Photography"}),
+             ("net", "Сеть", {"Network"}), ("system", "Утилиты", {"Utility", "Accessibility"}),
+             ("system", "Система", {"System"}))
+
+    def place(a):
+        """(category, folder) of an app."""
+        i = a.get_id()
+        if i in OWN:
+            return OWN[i]
+        if i.startswith("waydroid."):
+            return "other", "Android"
+        if i.startswith(("wine-", "luna-win-")) or "Wine" in (a.get_string("Categories") or ""):
+            return "other", "Windows"
+        have = set((a.get_string("Categories") or "").split(";"))
+        return next(((c, f) for c, f, want in RULES if have & want), ("system", "Разное"))
+
     PINS, RECENT = f"{STATE}/start-pins.json", f"{STATE}/start-recent.json"
     DEFAULT_PINS = ["firefox.desktop", "kitty.desktop", "luna-files.desktop", "luna-settings.desktop",
                     "nwg-look.desktop", "btop.desktop", "htop.desktop", "nvim.desktop",
@@ -1019,7 +1094,7 @@ undershoot, overshoot { background: none; }
 
     class Start(Panel):
         def __init__(self):
-            super().__init__("start", Gtk.Align.START, Gtk.Align.END, 640)   # pops up over the orb, like Windows 7
+            super().__init__("start", Gtk.Align.START, Gtk.Align.END, 730)   # pops up over the orb, like Windows 7
             self.card.set_margin_bottom(12)
             self.card.get_style_context().add_class("startcard")
             self.apps, self.by_id = [], {}
@@ -1029,37 +1104,47 @@ undershoot, overshoot { background: none; }
             self.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
             self.search.connect("changed", self.on_search)
             self.search.connect("activate", self.launch_first)
-            self.card.pack_start(self.search, False, False, 0)
 
             self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT,
                                    transition_duration=180)
-            self.stack.set_size_request(-1, 470)
+            self.stack.set_size_request(-1, 390)
+            # header: search, and under it one centred row of pills (Главная, the categories,
+            # Все) between two arrows; a row that is too long scrolls
+            self.rail = Gtk.Box(spacing=6, halign=Gtk.Align.CENTER)
+            self.rail_btn, self.page = {}, "home"
+            self.rail_sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                              vscrollbar_policy=Gtk.PolicyType.NEVER)
+            self.rail_sc.add(self.rail)
+            self.rail_sc.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+            self.rail_sc.connect("scroll-event", self.on_rail_scroll)
+            self.prev_btn = B(I["left"], ("iconbtn",), lambda: self.step(-1), "Предыдущий раздел")
+            self.next_btn = B(I["right"], ("iconbtn",), lambda: self.step(1), "Следующий раздел")
+            nav = Gtk.Box(spacing=6)
+            for w, grow in ((self.prev_btn, False), (self.rail_sc, True), (self.next_btn, False)):
+                w.set_valign(Gtk.Align.CENTER)
+                nav.pack_start(w, grow, grow, 0)
+            self.card.pack_start(self.search, False, False, 0)
+            self.card.pack_start(nav, False, False, 0)
             self.card.pack_start(self.stack, True, True, 0)
 
-            # home page: pinned + recent
-            home = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            hd = Gtk.Box()
-            hd.pack_start(L("Закреплённые", ("title",)), True, True, 8)
-            hd.pack_start(B(L(f"Все приложения  {I['right']}", ("small",), 0.5), ("pill",), self.show_apps), False, False, 0)
-            home.pack_start(hd, False, False, 4)
-            self.pin_grid = Gtk.Grid(column_homogeneous=True, row_spacing=4, column_spacing=4)
-            home.pack_start(self.pin_grid, False, False, 0)
-            rl = L("Недавние", ("title",)); rl.set_margin_start(8)
-            home.pack_start(rl, False, False, 8)
-            self.rec_grid = Gtk.Grid(column_homogeneous=True, row_spacing=4, column_spacing=8)
-            home.pack_start(self.rec_grid, False, False, 0)
-            self.stack.add_named(home, "home")
+            # home page: bento, tiles of different sizes (pinned apps, recent, today, folders)
+            self.bento_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            hs = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); hs.add(self.bento_box)
+            self.stack.add_named(hs, "home")
 
             # all apps, A–Я
             allp = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-            ah = Gtk.Box(spacing=6)
-            ah.pack_start(B(L(f"{I['left']}  Назад", ("small",), 0.5), ("pill",), self.show_home), False, False, 0)
-            ah.pack_start(L("Все приложения", ("title",)), True, True, 8)
-            allp.pack_start(ah, False, False, 4)
+            allp.pack_start(L("Все приложения", ("title",)), False, False, 4)
             self.all_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc.add(self.all_list)
             allp.pack_start(sc, True, True, 0)
             self.stack.add_named(allp, "all")
+
+            # one category: its folders, or the apps of the folder that was opened
+            self.cat_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc3 = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc3.add(self.cat_page)
+            self.stack.add_named(sc3, "cat")
+            self.cat = self.folder = None
 
             # search results
             res = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -1154,7 +1239,7 @@ undershoot, overshoot { background: none; }
 
         # data
         def load_apps(self):
-            apps = [a for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id()]
+            apps = [a for a in Gio.AppInfo.get_all() if a.should_show() and a.get_id() and a.get_id() not in JUNK]
             apps.sort(key=lambda a: a.get_display_name().casefold())
             self.apps = apps
             self.by_id = {a.get_id(): a for a in apps}
@@ -1214,22 +1299,92 @@ undershoot, overshoot { background: none; }
             if first: b.get_style_context().add_class("first")
             return self.hook(b, a)
 
-        def draw_home(self):
-            clear(self.pin_grid)
-            pins = self.pins()
-            for i, app_id in enumerate(pins[:18]):
-                self.pin_grid.attach(self.tile(self.by_id[app_id]), i % 6, i // 6, 1, 1)
-            if not pins:
-                self.pin_grid.attach(L("Правый клик по приложению → «Закрепить в Пуске»", ("muted", "small")), 0, 0, 6, 1)
-            self.pin_grid.show_all()
-            clear(self.rec_grid)
-            rec = [i for i in jload(RECENT, []) if i in self.by_id][:6]
-            for i, app_id in enumerate(rec):
-                a = self.by_id[app_id]
-                self.rec_grid.attach(self.row(a, a.get_generic_name() or "Недавно открыто"), i % 2, i // 2, 1, 1)
+        def bento(self, a, w, h):
+            """A pinned app on a tile of w x h cells: big, wide or small."""
+            big, wide = h > 1, w > 1 and h == 1
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL if wide else Gtk.Orientation.VERTICAL,
+                          spacing=14 if wide else 8, valign=Gtk.Align.CENTER)
+            box.pack_start(app_icon(a, 88 if big else 48 if wide else 40), False, False, 0)
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            lab = L(a.get_display_name(), ("title",) if big or wide else (), 0 if wide else 0.5)
+            lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(18 if big or wide else 9)
+            txt.pack_start(lab, False, False, 0)
+            sub = a.get_generic_name() if big or wide else None
+            if sub and sub != a.get_display_name():
+                s = L(sub, ("muted", "small"), 0 if wide else 0.5)
+                s.set_ellipsize(Pango.EllipsizeMode.END); s.set_max_width_chars(22)
+                txt.pack_start(s, False, False, 0)
+            box.pack_start(txt, wide, wide, 0)
+            b = Gtk.Button(); b.add(box)
+            for c in ("bento",) + (("hero",) if big else ()):
+                b.get_style_context().add_class(c)
+            return self.hook(b, a)
+
+        def bento_recent(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            for c in ("bento", "plain"):
+                box.get_style_context().add_class(c)
+            box.pack_start(L("Недавние", ("title",)), False, False, 4)
+            rec = [i for i in jload(RECENT, []) if i in self.by_id][:4]
+            for i in rec:
+                box.pack_start(self.row(self.by_id[i]), False, False, 0)
             if not rec:
-                self.rec_grid.attach(L("Здесь появятся недавно открытые приложения", ("muted", "small")), 0, 0, 2, 1)
-            self.rec_grid.show_all()
+                e = L("Здесь появятся недавно открытые приложения", ("muted", "small")); e.set_line_wrap(True)
+                box.pack_start(e, False, False, 0)
+            return box
+
+        def bento_today(self):
+            now = datetime.datetime.now()
+            box = Gtk.Box(spacing=14, valign=Gtk.Align.CENTER)
+            box.pack_start(L(str(now.day), ("bentoday",)), False, False, 0)
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            txt.pack_start(L(("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота",
+                              "Воскресенье")[now.weekday()], ("title",)), False, False, 0)
+            txt.pack_start(L(("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября",
+                              "октября", "ноября", "декабря")[now.month - 1] + f" {now.year}", ("small",)), False, False, 0)
+            box.pack_start(txt, True, True, 0)
+            return B(box, ("bento", "today"), lambda: self.do("luna-shell toggle calendar"), "Календарь")
+
+        def bento_folder(self, icon, name, path):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER)
+            box.pack_start(L(icon, ("bentoicon",), 0.5), False, False, 0)
+            lab = L(name, (), 0.5); lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(9)
+            box.pack_start(lab, False, False, 0)
+            return B(box, ("bento",), lambda: self.do("luna-files " + GLib.shell_quote(path)), path)
+
+        def draw_home(self):
+            clear(self.bento_box)
+            cols, used, grid = 6, set(), Gtk.Grid(column_homogeneous=True, row_homogeneous=True, row_spacing=10, column_spacing=10)
+
+            def put(w, cw, ch):                      # the first free place it fits in
+                y = 0
+                while True:
+                    for x in range(cols - cw + 1):
+                        cells = {(x + i, y + k) for i in range(cw) for k in range(ch)}
+                        if not cells & used:
+                            used.update(cells); w.set_size_request(-1, 120 * ch + 10 * (ch - 1))
+                            grid.attach(w, x, y, cw, ch); return
+                    y += 1
+
+            pins = self.pins()[:18]
+            for n, i in enumerate(pins):
+                if n == 6:
+                    put(self.bento_recent(), 2, 2)
+                size = ((2, 2), (2, 1))[n] if n < 2 else (1, 1)
+                put(self.bento(self.by_id[i], *size), *size)
+            if len(pins) <= 6:
+                put(self.bento_recent(), 2, 2)
+            put(self.bento_today(), 2, 1)
+            # folders fill what is left of the last row
+            U = GLib.UserDirectory
+            for icon, name, d in (("\uf019", "Загрузки", U.DIRECTORY_DOWNLOAD), ("\uf15c", "Документы", U.DIRECTORY_DOCUMENTS),
+                                  ("\uf03e", "Картинки", U.DIRECTORY_PICTURES), ("\uf001", "Музыка", U.DIRECTORY_MUSIC),
+                                  ("\uf008", "Видео", U.DIRECTORY_VIDEOS)):
+                path = GLib.get_user_special_dir(d)
+                if len(used) % cols and path and os.path.isdir(path):
+                    put(self.bento_folder(icon, name, path), 1, 1)
+            self.bento_box.pack_start(grid, False, False, 0)
+            self.bento_box.show_all()
 
         def draw_all(self):
             clear(self.all_list)
@@ -1242,14 +1397,107 @@ undershoot, overshoot { background: none; }
                 self.all_list.pack_start(self.row(a), False, False, 0)
             self.all_list.show_all()
 
+        # categories
+        def draw_rail(self):
+            clear(self.rail); self.rail_btn = {}
+            self.tree = {c: {} for c in CATS}
+            for a in self.apps:
+                c, f = place(a)
+                self.tree[c].setdefault(f, []).append(a)
+            items = [("home", "\uf015", "Главная", self.show_home)]
+            items += [(c, icon, text, lambda c=c: self.show_cat(c)) for c, (icon, text) in CATS.items() if self.tree[c]]
+            items.append(("all", "\uf00a", "Все", self.show_apps))
+            for key, icon, text, cb in items:
+                bx = Gtk.Box(spacing=7)
+                bx.pack_start(L(icon, ("icon",), 0.5), False, False, 0)
+                bx.pack_start(L(text, ("raillabel",), 0.5), False, False, 0)
+                self.rail_btn[key] = B(bx, ("rail",), cb)
+                self.rail_btn[key].cb = cb
+                self.rail.pack_start(self.rail_btn[key], False, False, 0)
+            self.rail.show_all()
+
+        def mark(self, key):
+            """Light the pill of the open section and bring it into view (None: search results)."""
+            for k, b in self.rail_btn.items():
+                ctx = b.get_style_context()
+                (ctx.add_class if k == key else ctx.remove_class)("on")
+            self.page = key or self.page
+            keys = list(self.rail_btn)
+            at = keys.index(self.page) if self.page in keys else 0
+            self.prev_btn.set_sensitive(at > 0)
+            self.next_btn.set_sensitive(at < len(keys) - 1)
+            GLib.idle_add(self.reveal)
+
+        def reveal(self):
+            b = self.rail_btn.get(self.page)
+            if b:
+                r, adj = b.get_allocation(), self.rail_sc.get_hadjustment()
+                x = r.x - self.rail.get_allocation().x
+                adj.clamp_page(x - 40, x + r.width + 40)
+            return False
+
+        def step(self, d):
+            keys = list(self.rail_btn)
+            at = (keys.index(self.page) if self.page in keys else 0) + d
+            if 0 <= at < len(keys):
+                self.rail_btn[keys[at]].cb()
+
+        def on_rail_scroll(self, _w, e):
+            ok, dx, dy = e.get_scroll_deltas()
+            if not ok:
+                dx, dy = 0, {Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.LEFT: -1}.get(e.direction, 1)
+            adj = self.rail_sc.get_hadjustment()
+            adj.set_value(adj.get_value() + (dx or dy) * 60)
+            return True
+
+        def folder_tile(self, name, apps):
+            pic = Gtk.Grid(row_spacing=4, column_spacing=4, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            for i, a in enumerate(apps[:4]):
+                pic.attach(app_icon(a, 22), i % 2, i // 2, 1, 1)
+            frame = Gtk.Box(halign=Gtk.Align.CENTER); frame.get_style_context().add_class("folder")
+            frame.set_size_request(72, 72)
+            frame.pack_start(pic, True, True, 0)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            box.pack_start(frame, False, False, 0)
+            lab = L(name, (), 0.5); lab.set_ellipsize(Pango.EllipsizeMode.END); lab.set_max_width_chars(14)
+            box.pack_start(lab, False, False, 0)
+            return B(box, ("apptile",), lambda: self.show_cat(self.cat, name), f"{name}: {len(apps)}")
+
+        def show_cat(self, cat, folder=None):
+            if self.search.get_text():
+                self.search.set_text("")
+            self.cat, self.folder = cat, folder
+            clear(self.cat_page)
+            head = Gtk.Box(spacing=6)
+            if folder:
+                head.pack_start(B(I["left"], ("iconbtn",), lambda: self.show_cat(cat), "Назад"), False, False, 0)
+            head.pack_start(L(folder or CATS[cat][1], ("title",)), True, True, 8)
+            self.cat_page.pack_start(head, False, False, 4)
+            grid = Gtk.Grid(column_homogeneous=True, row_spacing=6, column_spacing=4)
+            cols = 5 if folder else 4
+            for i in range(cols):                    # keep the columns even when the last row is short
+                grid.attach(Gtk.Box(), i, 0, 1, 1)
+            tiles = [self.tile(a) for a in self.tree[cat].get(folder, [])] if folder else \
+                    [self.folder_tile(n, apps) for n, apps in self.tree[cat].items()]
+            for i, w in enumerate(tiles):
+                grid.attach(w, i % cols, 1 + i // cols, 1, 1)
+            self.cat_page.pack_start(grid, False, False, 0)
+            self.cat_page.show_all()
+            self.stack.set_visible_child_name("cat"); self.mark(cat)
+
         # navigation
         def show_home(self):
-            self.stack.set_visible_child_name("home")
+            if self.search.get_text():
+                self.search.set_text("")             # on_search comes back here
+                return
+            self.stack.set_visible_child_name("home"); self.mark("home")
 
         def show_apps(self):
+            if self.search.get_text():
+                self.search.set_text("")
             if not self.all_list.get_children():
                 self.draw_all()
-            self.stack.set_visible_child_name("all")
+            self.stack.set_visible_child_name("all"); self.mark("all")
 
         def toggle_power(self):
             self.prof_box.hide()
@@ -1279,7 +1527,7 @@ undershoot, overshoot { background: none; }
             if not self.results:
                 self.res_list.pack_start(L("Ничего не найдено", ("muted",)), False, False, 8)
             self.res_list.show_all()
-            self.stack.set_visible_child_name("search")
+            self.stack.set_visible_child_name("search"); self.mark(None)
 
         def launch_first(self, *_):
             if self.search.get_text().strip() and getattr(self, "results", None):
@@ -1299,6 +1547,8 @@ undershoot, overshoot { background: none; }
             if ev.keyval == Gdk.KEY_Escape:
                 if self.search.get_text():
                     self.search.set_text("")
+                elif self.stack.get_visible_child_name() == "cat" and self.folder:
+                    self.show_cat(self.cat)
                 elif self.stack.get_visible_child_name() != "home":
                     self.show_home()
                 else:
@@ -1309,8 +1559,9 @@ undershoot, overshoot { background: none; }
         def refresh(self):
             self.load_apps()
             clear(self.all_list)
+            self.draw_rail()
             self.search.set_text("")
-            self.stack.set_visible_child_name("home")
+            self.show_home()
             self.draw_home()
 
         def after_show(self):
@@ -1320,6 +1571,162 @@ undershoot, overshoot { background: none; }
     # ── Dynamic Island: black pill at the bottom centre, above the taskbar, that morphs for events ──
     from gi.repository import Pango, PangoCairo
     import cairo
+
+    # ── Search: the taskbar's search field (Windows 11 layout) ──
+    # recent apps on the left, quick settings and the best apps on the right;
+    # typing finds apps, settings and files
+    def settings_index():
+        """SEARCH of luna-settings: (page, title, keywords)."""
+        try:
+            import ast
+            path = os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "luna-settings")
+            for node in ast.parse(open(path, encoding="utf-8").read()).body:
+                if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "SEARCH":
+                    return ast.literal_eval(node.value)
+        except (OSError, ValueError, SyntaxError):
+            pass
+        return []
+
+    class Search(Start):
+        QUICK = (("system", "Экран и яркость"), ("system", "Параметры звука"), ("bluetooth", "Bluetooth"),
+                 ("network", "Wi‑Fi и сеть"), ("personal", "Тема и цвета"), ("personal", "Обои"),
+                 ("updates", "Обновления"), ("drivers", "Драйверы"))
+
+        def __init__(self):
+            Panel.__init__(self, "search", Gtk.Align.START, Gtk.Align.END, 730)
+            self.card.set_margin_bottom(12)
+            self.card.get_style_context().add_class("startcard")
+            self.apps, self.by_id, self.results = [], {}, []
+            self.index, self._wait = settings_index(), 0
+
+            self.search = Gtk.Entry(placeholder_text="Приложения, параметры и файлы")
+            self.search.get_style_context().add_class("bigsearch")
+            self.search.set_icon_from_icon_name(Gtk.EntryIconPosition.PRIMARY, "system-search-symbolic")
+            self.search.connect("changed", self.on_search)
+            self.search.connect("activate", lambda *_: self.results and self.results[0]())
+            self.card.pack_start(self.search, False, False, 0)
+            self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+            self.stack.set_size_request(-1, 430)
+            self.card.pack_start(self.stack, True, True, 0)
+
+            home = Gtk.Box(spacing=18)
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            left.set_size_request(240, -1)
+            left.pack_start(L("Последние", ("title",)), False, False, 6)
+            self.rec_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            left.pack_start(self.rec_box, False, False, 0)
+            home.pack_start(left, False, False, 0)
+            right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            right.pack_start(L("Быстрые параметры", ("title",)), False, False, 6)
+            chips = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=6,
+                                max_children_per_line=4, homogeneous=False)
+            for page, text in self.QUICK:
+                chips.add(B(L(text, ("raillabel",), 0.5), ("chip",), lambda p=page: self.do(f"luna-settings {p}")))
+            frame = Gtk.Box(); frame.get_style_context().add_class("section")
+            frame.pack_start(chips, True, True, 0)
+            right.pack_start(frame, False, False, 0)
+            right.pack_start(L("Лучшие приложения", ("title",)), False, False, 8)
+            self.top_grid = Gtk.Grid(column_homogeneous=True, row_spacing=8, column_spacing=8)
+            right.pack_start(self.top_grid, False, False, 0)
+            home.pack_start(right, True, True, 0)
+            self.stack.add_named(home, "home")
+
+            self.res_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER); sc.add(self.res_list)
+            self.stack.add_named(sc, "search")
+
+        def draw_home(self):
+            clear(self.rec_box)
+            rec = [i for i in jload(RECENT, []) if i in self.by_id][:7]
+            for i in rec:
+                self.rec_box.pack_start(self.row(self.by_id[i]), False, False, 0)
+            if not rec:
+                self.rec_box.pack_start(L("Здесь появятся недавно открытые приложения", ("muted", "small"), 0.0, True),
+                                        False, False, 6)
+            self.rec_box.show_all()
+            clear(self.top_grid)
+            for n, i in enumerate(self.pins()[:6]):
+                b = self.tile(self.by_id[i]); b.get_style_context().add_class("topapp")
+                self.top_grid.attach(b, n % 3, n // 3, 1, 1)
+            self.top_grid.show_all()
+
+        def hit(self, icon, text, sub, cb):
+            bx = Gtk.Box(spacing=12)
+            g = L(icon, ("icon",), 0.5); g.set_size_request(30, 30)
+            bx.pack_start(g, False, False, 0)
+            txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+            for s, cls in ((text, ()), (sub, ("muted", "small"))):
+                lab = L(s, cls); lab.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                txt.pack_start(lab, False, False, 0)
+            bx.pack_start(txt, True, True, 0)
+            return B(bx, ("approw",), cb)
+
+        def files(self, q):
+            """Files and folders in the home folder by name; stops after 0.2 s."""
+            home, out, end = os.path.expanduser("~"), [], time.monotonic() + 0.2
+            for root, dirs, names in os.walk(home):
+                if time.monotonic() > end or len(out) >= 8:
+                    break
+                dirs[:] = [d for d in dirs if not d.startswith(".")]
+                out += [os.path.join(root, n) for n in dirs + names if not n.startswith(".") and q in n.casefold()]
+            return out[:8]
+
+        def on_search(self, e):
+            if self._wait:
+                GLib.source_remove(self._wait); self._wait = 0
+            if not e.get_text().strip():
+                self.results = []
+                self.stack.set_visible_child_name("home"); return
+            self._wait = GLib.timeout_add(120, self.find)
+
+        def find(self):
+            self._wait = 0
+            q = self.search.get_text().strip()
+            clear(self.res_list); self.results = []
+            def part(title, items):
+                if items:
+                    self.res_list.pack_start(L(title, ("letter",)), False, False, 0)
+                for w, cb in items:
+                    if not self.results:
+                        w.get_style_context().add_class("first")
+                    self.results.append(cb)
+                    self.res_list.pack_start(w, False, False, 0)
+            part("Приложения", [(self.row(a, a.get_generic_name() or "Приложение"), lambda a=a: self.launch(a))
+                                for a in self.matches(q)[:6]])
+            low, sets, fls = q.casefold(), [], []
+            for page, title, words in self.index:
+                if low in title.casefold() or low in words:
+                    cb = lambda p=page: self.do(f"luna-settings {p}")
+                    sets.append((self.hit(I["gear"], title, "Параметры LUNA", cb), cb))
+            part("Параметры", sets[:5])
+            if len(low) >= 2:
+                for f in self.files(low):
+                    cb = lambda f=f: self.do("xdg-open " + shlex.quote(f))
+                    fls.append((self.hit("\uf07b" if os.path.isdir(f) else "\uf15b", os.path.basename(f),
+                                         os.path.dirname(f).replace(os.path.expanduser("~"), "~", 1), cb), cb))
+            part("Файлы", fls)
+            if shutil_which("firefox"):
+                cb = lambda: self.do("firefox --search " + shlex.quote(q))
+                part("Интернет", [(self.hit("\uf0ac", q, "Искать в интернете (Firefox)", cb), cb)])
+            if not self.results:
+                self.res_list.pack_start(L("Ничего не найдено", ("muted",)), False, False, 8)
+            self.res_list.show_all()
+            self.stack.set_visible_child_name("search")
+            return False
+
+        def on_key(self, w, ev):
+            if ev.keyval == Gdk.KEY_Escape:
+                if self.search.get_text(): self.search.set_text("")
+                else: self.close_panel()
+                return True
+            return False
+
+        def refresh(self):
+            self.load_apps(); self.search.set_text(""); self.draw_home()
+            self.stack.set_visible_child_name("home")
+
+        def after_show(self):
+            self.search.grab_focus()
 
     class Island(Gtk.Window):
         SW, SH = 640, 120                       # surface; only the pill takes input
@@ -1553,8 +1960,187 @@ undershoot, overshoot { background: none; }
         def reload(self):
             self.load_accent(); self.da.queue_draw()
 
-    panels = {"sidebar": Hub(), "start": Start(), "desks": Desks()}
-    TAB_OF = {"cc": "cc", "calendar": "cal", "cal": "cal", "notif": "notif", "notifications": "notif"}
+    class Preview(Gtk.Window):
+        """Rest the pointer on an app in the bar: its windows as live thumbnails, like Windows.
+        Waybar does not report hovering, so the pointer is asked from Hyprland's socket (5x/s, no processes)."""
+        TICK, BAR, W, H = 200, 68, 236, 140
+
+        def __init__(self):
+            super().__init__()
+            vis = self.get_screen().get_rgba_visual()
+            if vis:
+                self.set_visual(vis)
+            self.set_app_paintable(True)
+            LS.init_for_window(self); LS.set_namespace(self, "luna-preview"); LS.set_layer(self, LS.Layer.OVERLAY)
+            LS.set_anchor(self, LS.Edge.BOTTOM, True); LS.set_anchor(self, LS.Edge.LEFT, True)
+            LS.set_margin(self, LS.Edge.BOTTOM, 8); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            self.row = Gtk.Box(spacing=8); self.row.get_style_context().add_class("preview")
+            self.add(self.row)
+            self.slot, self.want, self.held, self.away, self.rect, self.pics, self.gen = None, None, 0, 0, None, {}, 0
+            GLib.timeout_add(self.TICK, self.tick)
+
+        def ask(self, what):
+            import socket
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.5)
+                    s.connect(f"{RUN}/hypr/{os.environ.get('HYPRLAND_INSTANCE_SIGNATURE', '')}/.socket.sock")
+                    s.sendall(what.encode()); out = b""
+                    while True:
+                        d = s.recv(65536)
+                        if not d:
+                            return out.decode(errors="replace")
+                        out += d
+            except OSError:
+                return ""
+
+        def first_x(self):
+            """Where the first app starts: the bar's modules before it have fixed widths (style.css)."""
+            mods = ""
+            try:
+                with open(os.path.expanduser("~/.config/luna/waybar-modules.jsonc")) as f:
+                    mods = f.read()
+            except OSError:
+                pass
+            x = 12 + 62 + (256 if '"custom/search"' in mods else 0) + (68 if '"custom/desks"' in mods else 0)
+            try:
+                with open(f"{RUN}/luna-slots/pages") as f:
+                    x += 42 if int(f.read() or 1) > 1 else 0
+            except (OSError, ValueError):
+                pass
+            return x
+
+        def tick(self):
+            m = re.match(r"(-?\d+), *(-?\d+)", self.ask("cursorpos"))
+            if not m:
+                return True
+            px, py = int(m[1]), int(m[2])
+            disp = Gdk.Display.get_default()
+            mon = disp.get_monitor_at_point(px, py); g = mon.get_geometry()
+            x, y, slot = px - g.x, py - g.y, None
+            if y >= g.height - self.BAR and y < g.height - 10:
+                n = (x - self.first_x()) // 44
+                if 0 <= n < 8 and self.item(n):
+                    slot = n
+            if slot is not None:
+                self.away = 0
+                self.held = self.held + 1 if slot == self.want else 1
+                self.want = slot
+                if slot != self.slot and (self.get_visible() or self.held >= 3):
+                    self.open(slot, mon, g)
+            else:
+                self.want, self.held = None, 0
+                if self.get_visible():
+                    l, t_, w, h = self.rect
+                    inside = l - 6 <= x <= l + w + 6 and t_ - 6 <= y <= g.height - self.BAR + 2
+                    self.away = 0 if inside else self.away + 1
+                    if self.away >= 2:
+                        self.shut()
+            return True
+
+        def item(self, n):
+            try:
+                with open(f"{RUN}/luna-slots/{n}.item") as f:
+                    return f.read().strip().split("|")[0]
+            except OSError:
+                return ""
+
+        def shut(self):
+            self.gen += 1; self.slot = None; self.hide(); clear(self.row); self.pics = {}
+
+        def open(self, n, mon, g):
+            cls = self.item(n).lower()
+            try:
+                allw = json.loads(self.ask("j/clients") or "[]")
+            except ValueError:
+                allw = []
+            # not over a full-screen game, not over an open panel
+            if any(o.is_open() for o in panels.values()) or \
+                    any(c.get("fullscreen") == 2 and c.get("focusHistoryID") == 0 for c in allw):
+                return
+            self.gen += 1; self.slot, self.pics = n, {}; clear(self.row)
+            wins = [c for c in allw if c.get("class", "").lower() == cls and c.get("mapped")][:5]
+            for c in wins:
+                self.row.pack_start(self.card(c), False, False, 0)
+            if not wins:
+                name = cls
+                try:
+                    with open(f"{RUN}/luna-slots/{n}") as f:
+                        name = (f.read().split("\n") + ["", ""])[1] or cls
+                except OSError:
+                    pass
+                self.row.pack_start(L(name, ("pvname",)), False, False, 0)
+            self.row.show_all()
+            w, h = self.row.get_preferred_size()[1].width, self.row.get_preferred_size()[1].height
+            left = max(12, min(int(self.first_x() + 44 * n + 22 - w / 2), g.width - w - 12))
+            LS.set_monitor(self, mon); LS.set_margin(self, LS.Edge.LEFT, left)
+            self.rect = (left, g.height - self.BAR - 8 - h, w, h)
+            self.resize(1, 1); self.show()
+            self.snap(wins, self.gen)
+
+        def card(self, c):
+            addr = c.get("address", "")
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            head = Gtk.Box(spacing=8)
+            head.pack_start(class_icon(c.get("class", ""), 18), False, False, 0)
+            t_ = L(c.get("title") or c.get("class", "")); t_.set_ellipsize(Pango.EllipsizeMode.END)
+            t_.set_max_width_chars(20); head.pack_start(t_, True, True, 0)
+            head.pack_start(B("\uf00d", ("pvclose",), lambda: self.act(addr, True), "Закрыть"), False, False, 0)
+            box.pack_start(head, False, False, 0)
+            pic = Gtk.Image(); pic.set_size_request(self.W, self.H); self.pics[addr] = pic
+            box.pack_start(pic, True, True, 0)
+            ev = Gtk.EventBox(); ev.add(box); ev.get_style_context().add_class("pvcard")
+            ev.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+            ev.connect("enter-notify-event", lambda w, e: w.get_style_context().add_class("on") and False)
+            ev.connect("leave-notify-event", lambda w, e: e.detail != Gdk.NotifyType.INFERIOR
+                       and w.get_style_context().remove_class("on") and False)
+            ev.connect("button-release-event", lambda w, e: self.act(addr, e.button == 2) or True)
+            return ev
+
+        def act(self, addr, close=False):
+            if re.fullmatch(r"0x[0-9a-f]+", addr):
+                self.ask(f"dispatch hl.dsp.window.close({{ window = 'address:{addr}' }})" if close
+                         else f"dispatch hl.dsp.focus({{ window = 'address:{addr}' }})")
+            self.shut()
+
+        def snap(self, wins, gen):
+            """Pictures of the windows (also of hidden desktops), through memory only, again every 2 s while open."""
+            import threading
+            from gi.repository import GdkPixbuf
+
+            def work():
+                for c in wins:
+                    sid = str(c.get("stableId") or "")
+                    if gen != self.gen or not re.fullmatch(r"[0-9a-fA-F]+", sid):
+                        continue
+                    try:
+                        data = subprocess.run(["grim", "-T", sid, "-t", "jpeg", "-q", "70", "-"],
+                                              capture_output=True, timeout=4).stdout
+                    except (OSError, subprocess.SubprocessError):
+                        continue
+                    if data:
+                        GLib.idle_add(put, c.get("address", ""), data)
+                GLib.timeout_add(2000, lambda: (gen == self.gen and self.snap(wins, gen), False)[1])
+
+            def put(addr, data):
+                pic = self.pics.get(addr)
+                if gen != self.gen or pic is None:
+                    return False
+                try:
+                    ld = GdkPixbuf.PixbufLoader()
+                    ld.connect("size-prepared", lambda l, w, h: l.set_size(*(
+                        max(1, int(v * min(self.W / w, self.H / h))) for v in (w, h))))
+                    ld.write(data); ld.close(); pic.set_from_pixbuf(ld.get_pixbuf())
+                except GLib.Error:
+                    pass
+                return False
+
+            if wins:
+                threading.Thread(target=work, daemon=True).start()
+
+    panels = {"sidebar": Hub(), "cc": Control(), "start": Start(), "search": Search(), "desks": Desks()}
+    preview = Preview() if luna_conf("BAR_PREVIEW", "1") != "0" else None     # keeps its own timer
+    TAB_OF = {"calendar": "cal", "cal": "cal", "notif": "notif", "notifications": "notif"}
     island = [None]
     if os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0":
         try:

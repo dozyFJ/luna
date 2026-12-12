@@ -9,6 +9,7 @@ usr/local/bin/luna-compat
 usr/local/bin/luna-files
 usr/local/bin/luna-greeter
 usr/local/bin/luna-installer
+usr/local/bin/luna-kitty
 usr/local/bin/luna-recovery
 usr/local/bin/luna-session
 usr/local/bin/luna-settings

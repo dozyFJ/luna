@@ -1,0 +1,806 @@
+#!/usr/bin/env python3
+"""luna-kitty — the side bar inside kitty (drawn in a kitty window, worked with the mouse).
+
+  luna-kitty head               the header: new tab, maximize, close
+  luna-kitty side               the side bar itself (started by ~/.config/kitty/luna.session)
+  luna-kitty tab                a new tab with a side bar (Ctrl+Shift+T)
+  luna-kitty page NAME MAIN PID a page shown over the terminal: cmd, hist, mon, look
+  luna-kitty pane NAME MAIN     a window of the right column: jour, logs
+
+Left, top: Терминал, Команды, История, Монитор, Вид — the page opens over the terminal.
+Left, bottom: quick access — a folder opens in the terminal.
+Right: Журнал and Логи, two live windows (in a wide window; switched off in Вид).
+Nothing here runs a command by itself: Команды and История only type it, Enter is yours.
+Remote control is given to these windows only (launch --allow-remote-control), not to the shell.
+"""
+import json, os, re, select, shlex, shutil, signal, subprocess, sys, termios, time, tty, unicodedata
+
+HOME = os.path.expanduser("~")
+CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
+KITTY = f"{CFG}/kitty"
+LOOK = f"{KITTY}/luna-look.conf"
+ME = os.path.realpath(sys.argv[0])
+WIDE, NARROW = 24, 7
+
+PAGES = (("term", "", "Терминал"), ("cmd", "", "Команды"), ("hist", "", "История"),
+         ("mon", "\uf201", "Монитор"),
+         ("look", "\uf1fc", "Вид"))
+
+# (group, [(title, command)]) — typed into the terminal, never run
+COMMANDS = (
+    ("Система", (("Обновить LUNA и программы", "luna-update install"), ("Проверить обновления", "luna-update check"),
+                 ("Сведения о системе", "fastfetch"), ("Версия ядра", "uname -r"),
+                 ("Сколько работает", "uptime -p"), ("Ошибки этой загрузки", "journalctl -b -p err --no-pager"))),
+    ("Программы", (("Найти программу", "pacman -Ss "), ("Установить", "sudo pacman -S "),
+                   ("Удалить", "sudo pacman -Rs "), ("Что установлено", "pacman -Qe"))),
+    ("Диск", (("Свободное место", "df -h"), ("Что занимает место здесь", "du -sh * | sort -h"),
+              ("Диски и разделы", "lsblk"))),
+    ("Сеть", (("Проверить интернет", "ping -c 4 archlinux.org"), ("Мои адреса", "ip -br address"),
+              ("Список Wi‑Fi", "nmcli device wifi list"))),
+)
+
+
+def read(path, default=""):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+# ── kitty ─────────────────────────────────────────────────
+def kitty(*args, text=None):
+    try:
+        r = subprocess.run(["kitten", "@", *args], capture_output=True, text=True, input=text, timeout=20)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def my_tab():
+    me = int(os.environ.get("KITTY_WINDOW_ID", "0"))
+    try:
+        for osw in json.loads(kitty("ls") or "[]"):
+            for t in osw["tabs"]:
+                if any(w["id"] == me for w in t["windows"]):
+                    return t["windows"]
+    except (ValueError, KeyError):
+        pass
+    return []
+
+
+def role(w):
+    return (w.get("user_vars") or {}).get("luna", "")
+
+
+def panes_on():
+    return "# panes off" not in read(LOOK)
+
+
+def launch_side():
+    return ("--allow-remote-control", "--var", "luna=side", "--title", "LUNA", ME, "side")
+
+
+def new_tab(cwd=None, text=None):
+    """A tab with a side bar and a shell; `text` is typed into that shell."""
+    cwd = cwd or HOME
+    head = kitty("launch", "--type=tab", "--allow-remote-control", "--var", "luna=head", "--title", "Терминал", ME, "head")
+    if not head:
+        return
+    kitty("goto-layout", "--match", f"window_id:{head}", "splits")
+    side = kitty("launch", "--match", f"window_id:{head}", "--next-to", f"id:{head}", "--location=hsplit", "--bias=94",
+                 "--cwd", cwd, *launch_side())
+    if not side:
+        return
+    main = kitty("launch", "--match", f"window_id:{side}", "--next-to", f"id:{side}", "--location=vsplit", "--bias=80",
+                 "--cwd", cwd, "--var", "luna=main")
+    if main:
+        kitty("focus-window", "--match", f"id:{main}")
+        if text:
+            time.sleep(0.8)                      # let the shell show its prompt
+            kitty("send-text", "--match", f"id:{main}", "--stdin", text=text)
+
+
+def put(main, text):
+    """Type `text` at the shell's prompt; with a program running there, in a new tab."""
+    w = next((w for w in my_tab() if w["id"] == main), None)
+    if w and w.get("at_prompt"):
+        kitty("send-text", "--match", f"id:{main}", "--stdin", text="\x15" + text)   # ^U: drop what was typed
+        kitty("focus-window", "--match", f"id:{main}")
+    else:
+        new_tab(w.get("cwd") if w else None, text)
+
+
+# ── data ──────────────────────────────────────────────────
+def xdg(name, fallback):
+    m = re.search(rf'^XDG_{name}_DIR="(.*)"', read(f"{CFG}/user-dirs.dirs"), re.M)
+    return m[1].replace("$HOME", HOME) if m else f"{HOME}/{fallback}"
+
+
+def places():
+    out = [("", "Домой", HOME), ("", "Рабочий стол", xdg("DESKTOP", "Desktop")),
+           ("", "Загрузки", xdg("DOWNLOAD", "Downloads")), ("", "Документы", xdg("DOCUMENTS", "Documents")),
+           ("", "Изображения", xdg("PICTURES", "Pictures")), ("", "Диск", "/")]
+    seen, res = set(), []
+    for icon, title, path in out:
+        path = path.rstrip("/") or "/"
+        if os.path.isdir(path) and path not in seen:
+            seen.add(path); res.append((icon, title, path))
+    return res
+
+
+def history(limit=400):
+    """Newest first, each command once (zsh extended history or plain lines)."""
+    out, seen = [], set()
+    try:
+        with open(f"{HOME}/.zsh_history", "rb") as f:    # zsh stores some bytes as 0x83, byte ^ 32
+            raw = re.sub(rb"\x83(.)", lambda m: bytes([m[1][0] ^ 32]), f.read(), flags=re.S).decode("utf-8", "replace")
+    except OSError:
+        raw = read(f"{HOME}/.bash_history")
+    for line in reversed(raw.splitlines()):
+        line = "".join(c for c in re.sub(r"^: \d+:\d+;", "", line).strip() if c.isprintable())
+        if line and not line.startswith("#") and not line.endswith("\\") and line not in seen:
+            seen.add(line); out.append(line)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def colours():
+    """The theme's colours: luna-colors.conf of kitty plus the bar's palette."""
+    k = dict(re.findall(r"(?m)^(\w+)\s+#([0-9A-Fa-f]{6})", read(f"{KITTY}/luna-colors.conf")))
+    b = dict(re.findall(r"@define-color (\w+) #([0-9A-Fa-f]{6})", read(f"{CFG}/waybar/colors.css")))
+    g = lambda n, d: b.get(n, d)
+    return dict(bg=k.get("background", "131E24"), fg=g("on_surface", "DFE3E7"), mute=g("on_surface_variant", "BDC8CF"),
+                pri=g("primary", "90DCFF"), onpri=g("on_primary", "003546"), pill=g("surface_container_high", "2B3C43"),
+                hov=g("secondary_container", "254B5C"), onhov=g("on_secondary_container", "BFE6FA"),
+                err=g("error", "FFB4AB"), warn=g("tertiary", "FFC890"))
+
+
+def stamp():
+    out = []
+    for p in (f"{KITTY}/luna-colors.conf", f"{CFG}/waybar/colors.css"):
+        try:
+            out.append(os.stat(p).st_mtime_ns)
+        except OSError:
+            out.append(0)
+    return out
+
+
+PANES = {"jour": "Журнал", "logs": "Логи"}
+
+
+# ── drawing ───────────────────────────────────────────────
+def width(s):
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in s)
+
+
+def fit(s, n):
+    if width(s) <= n:
+        return s + " " * (n - width(s))
+    while s and width(s) > n - 1:
+        s = s[:-1]
+    return s + "…" + " " * (n - 1 - width(s))
+
+
+def sgr(fg=None, bg=None, bold=False):
+    c = lambda h: ";".join(str(int(h[i:i + 2], 16)) for i in (0, 2, 4))
+    return "\x1b[0" + (";1" if bold else "") + (f";38;2;{c(fg)}" if fg else "") + (f";48;2;{c(bg)}" if bg else "") + "m"
+
+
+def pill(text, n, fg, bg, bold=False):
+    """Text on a rounded pill, n cells wide."""
+    return f"{sgr(bg)}{sgr(fg, bg, bold)}{fit(text, n - 2)}{sgr(bg)}\x1b[0m"
+
+
+def big_pill(text, n, fg, bg, bold=False):
+    """A pill two rows high (kitty's text sizing: ends at double size, the label normal and centred).
+    It covers the row below too — that row is None in the list of lines."""
+    n -= n % 2
+    icon, text = text[0], text[1:].strip()       # the icon alone in its cell, the label two letters per cell
+    s = fit(" " + text, n - 6) if n > 7 else ""
+    cell = "\x1b]66;s=2:n=1:d=2:v=2:w=1;{}\x07".format
+    body = cell(icon) + "".join(cell(s[i:i + 2]) for i in range(0, len(s), 2))
+    if not bg:                                   # no pill, only the label in its place
+        return f"{sgr(fg)}  {body}"
+    return f"{sgr(bg)}\x1b]66;s=2;\ue0b6\x07{sgr(fg, bg, bold)}{body}{sgr(bg)}\x1b]66;s=2;\ue0b4\x07"
+
+
+class Screen:
+    """Raw terminal with mouse reports; subclasses fill `spots` {row: (x0, x1, action)} in draw()."""
+    def __init__(self):
+        self.fd = sys.stdin.fileno()
+        self.hover = self.top = 0
+        self.spots, self.alive, self.resized, self.asked, self.buf = {}, True, True, False, b""
+        self.cols, self.rows, self.fresh = 80, 24, True
+        signal.signal(signal.SIGWINCH, lambda *_: setattr(self, "resized", True))
+        signal.signal(signal.SIGUSR1, lambda *_: setattr(self, "asked", True))
+
+    def spot(self, row, act, x0=1, x1=999):
+        self.spots.setdefault(row, []).append((x0, x1, act))
+
+    def at(self, x, y):
+        return next((a for x0, x1, a in self.spots.get(y, []) if x0 <= x <= x1), None)
+
+    def hover_at(self, x, y):
+        return y if self.at(x, y) else 0
+
+    def paint(self):
+        self.c = colours(); self.spots = {}
+        lines = self.draw()[:self.rows]
+        if lines and lines[-1] is None:          # the clearing below must not hit a two-row button
+            lines = lines[:-2] if len(lines) >= self.rows else lines + [""]
+        sys.stdout.write("\x1b[?2026h\x1b[H" + ("\x1b[2J" if self.fresh else "") + "\r\n".join("" if ln is None else f"{ln}\x1b[0m\x1b[K" for ln in lines) + "\x1b[J\x1b[?2026l")
+        sys.stdout.flush()
+        self.fresh = False
+
+    def run(self):
+        old = termios.tcgetattr(self.fd); tty.setraw(self.fd)
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1003h\x1b[?1006h"); sys.stdout.flush()
+        seen = stamp()
+        try:
+            while self.alive:
+                if self.resized:
+                    self.resized = False
+                    self.cols, self.rows = os.get_terminal_size(self.fd)
+                    self.fresh = True
+                    self.paint()
+                    self.on_resize()
+                    if not self.alive:
+                        break
+                    self.paint()
+                if self.asked:
+                    self.asked = False; self.on_signal(); self.paint()
+                try:
+                    ready = select.select([self.fd], [], [], 1.0)[0]
+                except InterruptedError:
+                    continue
+                if ready:
+                    data = os.read(self.fd, 4096)
+                    if not data:
+                        break
+                    self.feed(data)
+                elif self.hover:                 # kitty does not tell when the pointer leaves the window
+                    self.hover = 0; self.paint()
+                elif self.on_tick():
+                    self.paint()
+                elif stamp() != seen:            # theme switched
+                    seen = stamp(); self.paint()
+        finally:
+            sys.stdout.write("\x1b[?1003l\x1b[?1006l\x1b[?7h\x1b[?25h\x1b[?1049l"); sys.stdout.flush()
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, old)
+
+    def feed(self, data):
+        self.buf += data
+        moved = None
+        while True:
+            m = re.match(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])", self.buf)
+            if m:
+                self.buf = self.buf[m.end():]
+                b, x, y, down = int(m[1]), int(m[2]), int(m[3]), m[4] == b"M"
+                if b in (64, 65):
+                    self.on_wheel(-3 if b == 64 else 3)
+                elif b & 32:
+                    moved = self.hover_at(x, y)
+                elif b == 0 and down:
+                    act = self.at(x, y)
+                    act() if act else self.on_miss()
+                    if self.alive:
+                        self.paint()
+                continue
+            if re.match(rb"\x1b\[<[\d;]*$", self.buf):
+                break                            # the rest of a mouse report is still on its way
+            keys, self.buf = self.buf, b""
+            i = keys.find(b"\x1b[<")
+            if i > 0:
+                keys, self.buf = keys[:i], keys[i:]
+            if not keys:
+                break
+            self.on_keys(keys)
+        if moved is not None and moved != self.hover:
+            self.hover = moved; self.paint()
+
+    def on_resize(self): pass
+    def on_signal(self): pass
+    def on_tick(self): return False
+    def on_miss(self): pass
+    def on_wheel(self, d): pass
+    def on_keys(self, keys): pass
+
+
+# ── the header: the same buttons as in the other LUNA apps ──
+class Head(Screen):
+    tries, big = 0, False
+
+    def on_resize(self):
+        if self.rows != 1 and self.tries < 6:
+            self.tries += 1
+            kitty("resize-window", "--self", "--axis=vertical", f"--increment={1 - self.rows}")
+        else:
+            self.tries = 0
+
+    def draw(self):
+        c, n = self.c, self.cols
+        text = " \uf120  Терминал"
+        out = sgr(c["fg"], bold=True) + text + sgr() + " " * max(0, n - width(text) - 18)
+        x = max(n - 18, width(text)) + 1
+        for icon, act in (("\uf067", lambda: new_tab()), ("\U000F05B2" if self.big else "\U000F05AF", self.maximize),
+                          ("\U000F05AD", self.close)):
+            hov = x <= self.hover <= x + 5
+            out += pill(" " + icon, 6, c["onhov"] if hov else c["fg"], c["hov"] if hov else c["pill"])
+            self.spot(1, act, x, x + 5); x += 6
+        return [out]
+
+    def hover_at(self, x, y):
+        return x if self.at(x, y) else 0
+
+    def dispatch(self, what):
+        subprocess.run(["hyprctl", "dispatch", what], capture_output=True)
+
+    def maximize(self):                          # the window under the pointer is the active one
+        self.big = not self.big
+        self.dispatch('hl.dsp.window.fullscreen({ mode = "maximized" })')
+
+    def close(self):
+        self.dispatch("hl.dsp.window.close()")
+
+    def on_miss(self):
+        self.to_main()
+
+    def on_keys(self, keys):
+        self.to_main(b"" if keys.startswith(b"\x1b") else keys)
+
+    def to_main(self, keys=b""):
+        main = next((w for w in my_tab() if role(w) == "main"), None)
+        if main:
+            kitty("focus-window", "--match", f"id:{main['id']}")
+            if keys:
+                kitty("send-text", "--match", f"id:{main['id']}", "--stdin", text=keys.decode("utf-8", "replace"))
+
+
+# ── the side bar ──────────────────────────────────────────
+class Side(Screen):
+    def __init__(self):
+        super().__init__()
+        self.page, self.tries, self.pid, self.due = "term", 0, 0, 0
+
+    def main(self):
+        return next((w for w in my_tab() if role(w) == "main"), None)
+
+    def on_resize(self):
+        wins = my_tab()
+        main = next((w for w in wins if role(w) == "main"), None)
+        if not main:
+            # no answer from kitty (a busy computer) says nothing about the shell: ask again
+            if wins and (self.seen_main or time.time() - self.born > 60):
+                self.alive = False               # the shell was closed: so is the side bar
+            else:
+                self.resized = True; time.sleep(0.4)
+            return
+        self.seen_main, self.pid = True, main.get("pid", 0)
+        total = self.total(wins, main)
+        want = WIDE if total >= 84 else NARROW
+        if self.cols != want and self.tries < 6:
+            self.tries += 1
+            kitty("resize-window", "--self", "--axis=horizontal", f"--increment={want - self.cols}")
+        else:
+            self.tries = 0
+            self.column(wins, main)
+
+    def total(self, wins, main):
+        return self.cols + main.get("columns", 80) + max([w.get("columns", 0) for w in wins if role(w) in PANES] or [0])
+
+    def column(self, wins, main):
+        """The right column: two windows next to the terminal while there is room for them."""
+        have = {role(w): w for w in wins if role(w) in PANES}
+        total = self.total(wins, main)
+        self.panes = panes_on()
+        if have and (total < 160 or not self.panes):
+            for w in have.values():
+                kitty("close-window", "--match", f"id:{w['id']}")
+        elif not have and total >= 170 and self.panes:
+            first = None
+            for name in PANES:
+                at = ("--next-to", f"id:{first}", "--location=hsplit", "--bias=45") if first else \
+                    ("--next-to", f"id:{main['id']}", "--location=vsplit", "--bias=36")
+                first = kitty("launch", "--keep-focus", *at, "--allow-remote-control", "--var", f"luna={name}",
+                              "--title", PANES[name], ME, "pane", name, str(main["id"])) or first
+
+    panes = True
+
+    def on_tick(self):
+        if self.pid and not os.path.exists(f"/proc/{self.pid}"):     # the shell was closed
+            for w in my_tab():
+                if role(w) in PANES or role(w) == "head":
+                    kitty("close-window", "--match", f"id:{w['id']}")
+            self.alive = False
+        elif self.panes != panes_on():
+            self.resized = True
+        return False
+
+    born, seen_main = time.time(), False
+
+    def on_signal(self):
+        self.page = "term"                       # a page was closed
+
+    def draw(self):
+        c, n = self.c, self.cols
+        small = n < 14
+        out = [""]
+        quick, plain = places(), set()
+        tall = self.rows >= 3 * len(PAGES) + len(quick) + 5        # else one-line buttons
+        airy = self.rows >= 3 * len(PAGES) + 2 * len(quick) + 6
+
+        def button(icon, text, on, act, big=False):
+            first = len(out) + 1
+            hov = first <= self.hover < first + (2 if big else 1)
+            fg, bg = (c["onpri"], c["pri"]) if on else (c["onhov"], c["hov"]) if hov else (c["fg"], c["pill"])
+            label = icon if small else f"{icon}  {text}" if big else f" {icon}  {text}"
+            if big:
+                out.extend((big_pill(label, n, fg, None if act in plain and not hov else bg, on), None))
+                if act not in plain:
+                    out.append("")
+            elif act in plain and not hov:
+                out.append(sgr(c["fg"]) + fit(" " + label, n))
+            else:
+                out.append(pill(label, n, fg, bg, on))
+            for row in range(first, first + (2 if big else 1)):
+                self.spot(row, act)
+
+        for key, icon, text in PAGES:
+            button(icon, text, key == self.page, lambda k=key: self.open(k), tall)
+        room = max(0, self.rows - len(out) - len(quick) * (2 if airy else 1) - 4)
+        out += [""] * room
+        out.append(sgr(c["pill"]) + "─" * n)
+        out.append("" if small else sgr(c["mute"], bold=True) + fit("  Быстрый доступ", n))
+        for icon, text, path in quick:
+            act = lambda p=path: self.go(p)
+            plain.add(act); button(icon, text, False, act, airy)
+        return out
+
+    def open(self, key):
+        wins = my_tab()
+        main = next((w for w in wins if role(w) == "main"), None)
+        for w in wins:
+            if role(w) == "page":
+                kitty("close-window", "--match", f"id:{w['id']}")
+        if not main:
+            return
+        self.page = key
+        kitty("focus-window", "--match", f"id:{main['id']}")
+        if key != "term":
+            kitty("launch", "--type=overlay", "--next-to", f"id:{main['id']}", "--allow-remote-control",
+                  "--var", "luna=page", "--title", dict((p[0], p[2]) for p in PAGES)[key],
+                  ME, "page", key, str(main["id"]), str(os.getpid()))
+            self.asked = False                   # the signal of the page closed just above
+
+    def go(self, path):
+        self.open("term")
+        main = self.main()
+        if main and main.get("at_prompt"):
+            kitty("send-text", "--match", f"id:{main['id']}", "--stdin", text="\x15cd " + shlex.quote(path) + "\r")
+        else:
+            new_tab(path)
+
+    def on_miss(self):
+        main = self.main()
+        if main:
+            kitty("focus-window", "--match", f"id:{main['id']}")
+
+    def on_keys(self, keys):
+        """Typing belongs to the terminal, whatever was clicked last."""
+        main = self.main()
+        if main:
+            kitty("focus-window", "--match", f"id:{main['id']}")
+            if not keys.startswith(b"\x1b"):
+                kitty("send-text", "--match", f"id:{main['id']}", "--stdin", text=keys.decode("utf-8", "replace"))
+
+
+# ── pages ─────────────────────────────────────────────────
+class Page(Screen):
+    title, hint, find, split, tail, wide, pane = "", "", None, 34, False, 110, False
+
+    def tabs(self):
+        """[(label, is on, action)]: a row of small pills under the title"""
+        return []
+
+    def __init__(self, main):
+        super().__init__()
+        self.main_id = main
+
+    def close(self):
+        self.alive = self.pane                   # a window of the right column stays
+
+    def pick(self, text):
+        put(self.main_id, text); self.close()
+
+    def items(self):
+        """[(kind, …)]: ("head", text) | ("row", text, dim text, action)"""
+        return []
+
+    def draw(self):
+        c, n = self.c, max(20, min(self.cols - 4, self.wide))
+        out = ["", "  " + sgr(c["pri"], bold=True) + self.title, "  " + sgr(c["mute"]) + fit(self.hint, n), ""]
+        if self.pane:
+            out = [out[1], ""]
+        if self.find is not None:
+            text = f"   {self.find}▏" if self.find else "   Печатай, чтобы найти"
+            out += ["  " + pill(text, n, c["fg"], c["pill"]), ""]
+        x, line = 3, "  "
+        for label, on, act in self.tabs():
+            w = width(label) + 4
+            line += pill(f" {label}", w, c["onpri"] if on else c["fg"], c["pri"] if on else c["pill"], on) + " "
+            self.spot(len(out) + 1, act, x, x + w - 1); x += w + 1
+        if x > 3:
+            out += [line, ""]
+        items, room = self.items(), self.rows - len(out) - 1
+        if self.tail:                            # newest at the bottom, stay there until scrolled up
+            self.top = len(items)
+        self.top = max(0, min(self.top, len(items) - room))
+        for it in items[self.top:self.top + room]:
+            if it[0] == "head":
+                out.append("  " + sgr(c["mute"], bold=True) + fit("  " + it[1], n) if it[1] else "")
+                continue
+            if it[0] == "text":
+                out.append("  " + sgr(it[2] or c["fg"]) + fit(it[1], n))
+                continue
+            hov = self.hover == len(out) + 1
+            fg, bg = (c["onhov"], c["hov"]) if hov else (it[4] if len(it) > 4 and it[4] else c["fg"], c["bg"])
+            left = min(self.split, n // 2) if it[2] else n - 4
+            body = fit(it[1], left) + (fit("  " + it[2], n - 4 - left) if it[2] else "")
+            out.append("  " + (pill(" " + body, n, fg, bg) if hov else sgr(fg) + "  " + body))
+            self.spot(len(out), it[3])
+        return out
+
+    def on_wheel(self, d):
+        if d < 0:
+            self.tail = False
+        self.top = max(0, self.top + d); self.paint()
+
+    def on_keys(self, keys):
+        if self.pane and not keys.startswith(b"\x1b"):       # typing belongs to the terminal
+            kitty("focus-window", "--match", f"id:{self.main_id}")
+            kitty("send-text", "--match", f"id:{self.main_id}", "--stdin", text=keys.decode("utf-8", "replace"))
+        elif keys in (b"\x1b", b"\x03") or (self.find is None and keys == b"q"):
+            self.close()
+        elif keys in (b"\x1b[A", b"\x1b[B"):
+            self.on_wheel(-1 if keys == b"\x1b[A" else 1)
+        elif keys in (b"\x1b[5~", b"\x1b[6~"):
+            self.on_wheel((-1 if keys == b"\x1b[5~" else 1) * (self.rows - 8))
+        elif self.find is not None and not keys.startswith(b"\x1b"):
+            s = keys.decode("utf-8", "ignore")
+            if s in ("\x7f", "\b"):
+                self.find = self.find[:-1]
+            else:
+                self.find += "".join(ch for ch in s if ch.isprintable())
+            self.top = 0; self.paint()
+
+
+class Commands(Page):
+    title, hint = "Команды", "Нажатие вписывает команду в терминал. Запускаешь её ты клавишей Enter. Esc — назад."
+
+    def items(self):
+        out = []
+        for group, cmds in COMMANDS:
+            rows = [("row", t, c, lambda c=c: self.pick(c)) for t, c in cmds if shutil.which(c.split()[0])]
+            if rows:
+                out += [("head", group)] + rows + [("head", "")]
+        return out
+
+
+class History(Page):
+    title, hint, find = "История", "Нажатие вписывает команду в терминал. Esc — назад.", ""
+
+    def __init__(self, main):
+        super().__init__(main); self.all = history()
+
+    def items(self):
+        q = self.find.casefold()
+        return [("row", h, "", lambda h=h: self.pick(h)) for h in self.all if q in h.casefold()] or [("head", "Пусто")]
+
+
+def clean(s):
+    """One printable line: a log must not be able to send control codes to the terminal."""
+    s = re.sub(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(\x07|\x1b\\\\)?|.)", "", s).replace("\t", "    ")
+    return "".join(ch for ch in s if ch.isprintable())
+
+
+class Journal(Page):
+    """This boot's system journal, live."""
+    title, hint = "Журнал", "События системы с этого включения, новые внизу. Нажатие на строку показывает её целиком. Esc — назад."
+    split, tail, wide = 26, True, 400
+    LEVELS = (("Всё", "7"), ("Предупреждения", "4"), ("Ошибки", "3"))
+
+    def __init__(self, main):
+        super().__init__(main); self.level, self.opened, self.rows_, self.due = "7", None, [], 0
+        self.load()
+
+    def load(self):
+        self.due = time.monotonic() + 3
+        try:
+            raw = subprocess.run(["journalctl", "-b", "--no-pager", "-q", "-o", "json", "-n", "400", "-p", self.level],
+                                 capture_output=True, text=True, errors="replace", timeout=8).stdout
+        except (OSError, subprocess.SubprocessError):
+            raw = ""
+        new = []
+        for ln in raw.splitlines():
+            try:
+                e = json.loads(ln)
+                m = e.get("MESSAGE") or ""
+                if isinstance(m, list):          # binary message: a list of bytes
+                    m = bytes(m).decode("utf-8", "replace")
+                when = time.strftime("%H:%M:%S", time.localtime(int(e["__REALTIME_TIMESTAMP"]) / 1e6))
+                who = e.get("SYSLOG_IDENTIFIER") or e.get("_COMM") or "?"
+                new.append((e.get("__CURSOR"), when, clean(str(who)), clean(str(m)), int(e.get("PRIORITY", 6))))
+            except (ValueError, KeyError, TypeError):
+                continue
+        changed = new != self.rows_
+        self.rows_ = new
+        return changed
+
+    def on_tick(self):
+        return time.monotonic() > self.due and self.load()
+
+    def tabs(self):
+        return [(t, p == self.level, lambda p=p: self.choose(p)) for t, p in self.LEVELS]
+
+    def choose(self, p):
+        self.level, self.tail = p, True; self.load()
+
+    def toggle(self, cur):
+        self.opened, self.tail = (None if self.opened == cur else cur), False
+
+    def items(self):
+        out, n = [], max(20, self.cols - 12)
+        for cur, when, who, msg, prio in self.rows_:
+            col = self.c["err"] if prio <= 3 else self.c["warn"] if prio == 4 else None
+            out.append(("row", f"{when}  {who}", msg or " ", lambda k=cur: self.toggle(k), col))
+            if cur == self.opened:
+                out += [("head", "    " + msg[i:i + n]) for i in range(0, min(len(msg), n * 12), n)]
+        return out or [("head", "Таких событий нет")]
+
+
+class Logs(Page):
+    """Log files of programs; a click opens one right here."""
+    title, hint = "Логи", "Файлы логов, новые сверху. Нажатие открывает. Esc — назад."
+    wide = 400
+
+    def __init__(self, main):
+        super().__init__(main); self.file, self.text, self.due = None, [], 0
+        import glob
+        run = os.environ.get("XDG_RUNTIME_DIR", "/nonexistent")
+        data = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
+        found = set()
+        for pat in ("/var/log/*.log", "/var/log/*/*.log", f"{run}/*.log", f"{run}/hypr/*/*.log",
+                    f"{data}/luna/*.log", f"{data}/luna/windows/logs/*", f"{HOME}/.cache/luna/*.log",
+                    f"{HOME}/.minecraft/logs/latest.log"):
+            found |= {f for f in glob.glob(pat) if os.path.isfile(f) and os.access(f, os.R_OK)}
+        self.files = []
+        for f in found:
+            try:
+                st = os.stat(f); self.files.append((st.st_mtime, st.st_size, f))
+            except OSError:
+                pass
+        self.files.sort(reverse=True)
+
+    def load(self):
+        self.due = time.monotonic() + 2
+        try:
+            with open(self.file, "rb") as f:     # the last 200 KB are enough to read
+                f.seek(0, 2); f.seek(max(0, f.tell() - 200_000))
+                new = [clean(s) for s in f.read().decode("utf-8", "replace").splitlines()[-2000:]]
+        except OSError as e:
+            new = [f"Не открылось: {e.strerror}"]
+        changed = new != self.text
+        self.text = new
+        return changed
+
+    def on_tick(self):
+        return bool(self.file) and time.monotonic() > self.due and self.load()
+
+    def tabs(self):
+        return [("‹ Все логи", False, self.back), (os.path.basename(self.file), True, lambda: None)] if self.file else []
+
+    def show(self, f):
+        self.file, self.tail = f, True; self.load()
+
+    def back(self):
+        self.file, self.tail, self.top = None, False, 0
+
+    def close(self):
+        if self.file:
+            self.back(); self.paint()
+        else:
+            super().close()
+
+    def items(self):
+        if not self.file:
+            size = lambda s: f"{s / 1048576:.1f} МБ" if s >= 1048576 else f"{max(1, s // 1024)} КБ" if s else "пусто"
+            return [("row", os.path.basename(f), f"{time.strftime('%d.%m %H:%M', time.localtime(m))}   {size(s):>8}   "
+                     + os.path.dirname(f).replace(HOME, "~", 1), lambda f=f: self.show(f)) for m, s, f in self.files] \
+                or [("head", "Логов пока нет")]
+        out = []
+        for ln in self.text:
+            low = ln.casefold()
+            col = self.c["err"] if re.search(r"\b(error|err|fatal|failed|critical)\b|ошибка", low) else \
+                self.c["warn"] if re.search(r"\bwarn(ing)?\b|предупреждение", low) else None
+            out.append(("text", ln, col))
+        return out or [("head", "Файл пустой")]
+
+
+class Look(Page):
+    title, hint = "Вид", "Цвета берутся из темы LUNA и меняются вместе с ней. Esc — назад."
+    SHAPES = (("beam", "Черта"), ("block", "Блок"), ("underline", "Снизу"))
+
+    def __init__(self, main):
+        super().__init__(main)
+        both = read(f"{KITTY}/kitty.conf") + "\n" + read(LOOK)
+        last = lambda k, d: (re.findall(rf"(?m)^{k}\s+(\S+)", both) or [d])[-1]
+        self.size = float(last("font_size", "11.5")); self.shape = last("cursor_shape", "beam")
+        self.column = panes_on()
+        self.blink = last("cursor_blink_interval", "-1") != "0"; self.opacity = float(last("background_opacity", "0.94"))
+
+    def save(self):
+        try:
+            with open(LOOK + ".new", "w") as f:
+                f.write(f"# written by the side bar of kitty (Вид)\nfont_size {self.size:g}\ncursor_shape {self.shape}\n"
+                        f"cursor_blink_interval {-1 if self.blink else 0}\nbackground_opacity {self.opacity:g}\n"
+                        + ("" if self.column else "# panes off\n"))
+            os.replace(LOOK + ".new", LOOK)
+        except OSError:
+            return
+        kitty("load-config")
+
+    def set(self, key, val):
+        setattr(self, key, val); self.save()
+
+    def items(self):
+        mark = lambda on, t: ("● " if on else "○ ") + t
+        out = [("head", f"Размер букв: {self.size:g}"),
+               ("row", "Крупнее", "", lambda: self.set("size", min(28, self.size + 1))),
+               ("row", "Мельче", "", lambda: self.set("size", max(7, self.size - 1))), ("head", ""), ("head", "Курсор")]
+        out += [("row", mark(self.shape == k, t), "", lambda k=k: self.set("shape", k)) for k, t in self.SHAPES]
+        out += [("row", mark(self.blink, "Мигает"), "", lambda: self.set("blink", not self.blink)), ("head", ""),
+                ("head", "Прозрачность фона")]
+        out += [("row", mark(abs(self.opacity - v) < .01, t), "", lambda v=v: self.set("opacity", v))
+                for v, t in ((1.0, "Нет"), (0.94, "Немного"), (0.8, "Сильно"))]
+        out += [("head", ""), ("row", mark(self.column, "Журнал и логи справа"), "", lambda: self.set("column", not self.column))]
+        return out
+
+
+def page(name, main, side):
+    try:
+        if name == "mon":
+            subprocess.run([next((t for t in ("btop", "htop", "top") if shutil.which(t)), "top")])
+        else:
+            {"cmd": Commands, "hist": History, "look": Look}[name](main).run()
+    finally:
+        try:
+            # only our own side bar gets the signal, not whoever has its number now
+            if b"luna-kitty" in open(f"/proc/{side}/cmdline", "rb").read():
+                os.kill(side, signal.SIGUSR1)
+        except OSError:
+            pass
+
+
+def main():
+    a = sys.argv[1:]
+    if a == ["head"]:
+        Head().run()
+    elif a == ["side"]:
+        Side().run()
+    elif a == ["tab"]:
+        wins = json.loads(kitty("ls") or "[]")
+        cwd = next((w["cwd"] for o in wins if o.get("is_focused") for t in o["tabs"] if t.get("is_focused")
+                    for w in t["windows"] if role(w) == "main"), None)
+        new_tab(cwd)
+    elif len(a) == 4 and a[0] == "page" and a[1] in dict((p[0], 1) for p in PAGES[1:]) and a[2].isdigit() and a[3].isdigit():
+        page(a[1], int(a[2]), int(a[3]))
+    elif len(a) == 3 and a[0] == "pane" and a[1] in PANES and a[2].isdigit():
+        p = {"jour": Journal, "logs": Logs}[a[1]](int(a[2])); p.pane = True; p.run()
+    else:
+        print(__doc__); sys.exit(0 if a in (["-h"], ["--help"]) else 2)
+
+
+if __name__ == "__main__":
+    main()
