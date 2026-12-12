@@ -44,7 +44,8 @@ PAGES = [  # id, title, glyph, subtitle (home cards / search)
 
 # search index: words -> page (Windows-style "find a setting")
 SEARCH = [
-    ("system", "Экран", "масштаб разрешение монитор dpi яркость scale"),
+    ("system", "Экран", "масштаб разрешение монитор dpi яркость scale авто"),
+    ("system", "Основной монитор", "главный экран монитор ноутбук второй primary"),
     ("system", "Разрешение и частота", "разрешение частота гц герц 144 монитор режим"),
     ("system", "Отключение экрана и блокировка", "сон гаснет экран блокировка таймаут простой"),
     ("system", "Ночной свет", "тёплый тёплые цвета глаза hyprsunset ночь"),
@@ -983,17 +984,31 @@ tooltip label { color: @on_surface; }
             # display
             mons = []
             try:
-                mons = json.loads(sh("hyprctl monitors -j") or "[]")
+                mons = json.loads(sh("hyprctl monitors all -j") or "[]")
             except ValueError:
                 pass
-            scale = read(f"{STATE}/scale", "1") or "1"
+            internal = lambda m: re.match(r"eDP|LVDS|DSI", m.get("name", ""))
+            laptop = next((m for m in mons if internal(m)), None)
+            outer = any(not internal(m) for m in mons)
+            mons = [m for m in mons if not m.get("disabled")]
+            scale = (read(f"{STATE}/scale", "") or "").strip() or "auto"
             rows = []
-            for m in mons[:2]:
+            if len(mons) > 1:
+                main = (read(f"{STATE}/primary", "") or "").strip()
+                first = next((m["name"] for m in mons if (m.get("x"), m.get("y")) == (0, 0)), mons[0]["name"])
+                rows.append(row(G["desk"], "Основной монитор", "Здесь открывается LUNA, остальные экраны — справа от него",
+                                choice([(m["name"], f"{m.get('model') or m.get('description') or m['name']} ({m['name']})"[:34]) for m in mons],
+                                       main if any(m["name"] == main for m in mons) else first, self.set_primary)))
+            if laptop and outer:
+                rows.append(row(G["desk"], "Экран ноутбука", "Не выключать, когда подключён монитор",
+                                switch(not laptop.get("disabled"), self.set_internal)))
+            for m in mons[:4]:
                 rows.append(row(G["desk"], m.get("description") or m.get("name", "Экран"),
                                 f"{m.get('width')}×{m.get('height')} · {round(m.get('refreshRate', 60))} Гц · масштаб {m.get('scale')}"))
                 rows += self.mode_rows(m)
-            rows.append(row(G["eye"], "Масштаб", "Размер текста и окон. 150% — как на планшете 1920×1200",
-                            choice([("0.8", "80%"), ("1", "100%"), ("1.25", "125%"), ("1.5", "150%"), ("1.75", "175%"), ("2", "200%")],
+            rows.append(row(G["eye"], "Масштаб", "Размер текста и окон. Авто — по размеру и разрешению экрана",
+                            choice([("auto", f"Авто ({round(float(mons[0].get('scale') or 1) * 100)}%)" if mons and scale == "auto" else "Авто"),
+                                    ("0.8", "80%"), ("1", "100%"), ("1.25", "125%"), ("1.5", "150%"), ("1.75", "175%"), ("2", "200%")],
                                    scale, self.set_scale)))
             b = brightness()
             if b is not None:
@@ -1111,10 +1126,12 @@ tooltip label { color: @on_surface; }
                 return []
             name, best = m.get("name"), next(iter(modes))           # the first mode is the screen's own
             res_now = f"{m.get('width')}x{m.get('height')}"
+            own = any(ln.split()[:1] == [name] for ln in read(f"{STATE}/monitors", "").splitlines())
             area = lambda r: tuple(-int(v) for v in r.split("x"))        # widest first, like Windows
             opts = [(r, r.replace("x", " × ") + ("  (рекомендуется)" if r == best else "")) for r in sorted(modes, key=area)]
-            out = [row(None, "Разрешение", None,
-                       choice(opts, res_now if res_now in modes else None, lambda r: self.set_mode(name, r, None)))]
+            opts.insert(0, ("auto", "Авто" if own else f"Авто ({res_now.replace('x', ' × ')})"))
+            out = [row(None, "Разрешение", "Авто — родное разрешение экрана",
+                       choice(opts, "auto" if not own else res_now if res_now in modes else None, lambda r: self.set_mode(name, r, None)))]
             rates = sorted(set(modes.get(res_now, [])), key=float, reverse=True)
             if len(rates) > 1:
                 now = float(m.get("refreshRate") or 60)
@@ -1129,14 +1146,15 @@ tooltip label { color: @on_surface; }
                 m = next(x for x in json.loads(sh("hyprctl monitors -j") or "[]") if x.get("name") == name)
             except (StopIteration, ValueError):
                 return
-            rates = [s.split("@")[1].rstrip("Hz") for s in m.get("availableModes") or [] if s.startswith(res + "@")]
-            if not rates:
-                return
-            rate = rate or max(rates, key=float)
             path = f"{STATE}/monitors"
             old = read(path)
-            lines = [ln for ln in old.splitlines() if ln.split()[:1] != [name]] + [f"{name} {res}@{rate}"]
-            write(path, "\n".join(lines) + "\n")
+            lines = [ln for ln in old.splitlines() if ln.split()[:1] != [name]]
+            if res != "auto":
+                rates = [s.split("@")[1].rstrip("Hz") for s in m.get("availableModes") or [] if s.startswith(res + "@")]
+                if not rates:
+                    return
+                lines.append(f"{name} {res}@{rate or max(rates, key=float)}")
+            write(path, "\n".join(lines) + "\n" if lines else "")
             spawn("hyprctl reload")
             GLib.timeout_add(1500, lambda: (self.keep_mode(path, old), False)[1])
 
@@ -1148,6 +1166,21 @@ tooltip label { color: @on_surface; }
                 spawn("hyprctl reload")
             GLib.timeout_add(1200, lambda: (self.refresh(), False)[1])
 
+        def set_primary(self, name):
+            path = f"{STATE}/primary"
+            old = read(path, "")
+            write(path, name + "\n")
+            spawn("hyprctl reload")
+            GLib.timeout_add(900, lambda: (spawn(["hyprctl", "dispatch", f'hl.dsp.focus({{ monitor = "{name}" }})']), False)[1])
+            GLib.timeout_add(1500, lambda: (self.keep_mode(path, old), False)[1])
+
+        def set_internal(self, on):
+            path = f"{STATE}/internal-screen"
+            old = read(path, "")
+            write(path, "on\n" if on else "off\n")
+            spawn("hyprctl reload")
+            GLib.timeout_add(2000, lambda: (self.keep_mode(path, old), False)[1])
+
         def set_idle(self, key, v):
             conf_set(key, v)
             spawn("luna idle restart")
@@ -1155,7 +1188,7 @@ tooltip label { color: @on_surface; }
         def set_scale(self, v):
             write(f"{STATE}/scale", v + "\n")
             spawn("hyprctl reload")
-            notify(f"Масштаб: {int(float(v) * 100)}%")
+            notify("Масштаб: авто" if v == "auto" else f"Масштаб: {int(float(v) * 100)}%")
             GLib.timeout_add(1500, lambda: (self.refresh(), False)[1])
 
         def set_night(self, k):
@@ -1378,6 +1411,8 @@ tooltip label { color: @on_surface; }
                     switch(conf_get("BAR_DESKS", "1") != "0", lambda on: self.set_bar("BAR_DESKS", int(on)))),
                 row(G["keyboard"], "Язык ввода", "ENG / RU справа",
                     switch(conf_get("BAR_KBD", "1") != "0", lambda on: self.set_bar("BAR_KBD", int(on)))),
+                row(None, "Раскладки при перетаскивании", "Тащишь окно — сверху появляются варианты деления экрана",
+                    switch(conf_get("SNAP_BAR", "1") != "0", lambda on: conf_set("SNAP_BAR", int(on)))),
             ), "Панель задач")
 
         def pick_wall(self, key):

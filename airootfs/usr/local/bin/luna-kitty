@@ -13,7 +13,7 @@ Right: Журнал and Логи, two live windows (in a wide window; switched o
 Nothing here runs a command by itself: Команды and История only type it, Enter is yours.
 Remote control is given to these windows only (launch --allow-remote-control), not to the shell.
 """
-import json, os, re, select, shlex, shutil, signal, subprocess, sys, termios, time, tty, unicodedata
+import fcntl, struct, json, os, re, select, shlex, shutil, signal, subprocess, sys, termios, time, tty, unicodedata
 
 HOME = os.path.expanduser("~")
 CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
@@ -313,9 +313,12 @@ class Head(Screen):
     tries, big = 0, False
 
     def on_resize(self):
-        if self.rows != 1 and self.tries < 6:
+        # a low window leaves the header less than a line: kitty still says "1 row" but shows nothing
+        px = struct.unpack("HHHH", fcntl.ioctl(self.fd, termios.TIOCGWINSZ, b"\0" * 8))[3]
+        more = 1 if px == 0 else 1 - self.rows
+        if more and self.tries < 6:
             self.tries += 1
-            kitty("resize-window", "--self", "--axis=vertical", f"--increment={1 - self.rows}")
+            kitty("resize-window", "--self", "--axis=vertical", f"--increment={more}")
         else:
             self.tries = 0
 

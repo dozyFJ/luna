@@ -1,4 +1,4 @@
-/* LUNA · Waybar · Material 3 floating bar
+/* LUNA · Waybar · Material 3 bar
    layout: Start orb · Search · desktops | pinned · windows | status · clock */
 @import "colors.css";
 
@@ -10,15 +10,15 @@
     border: none;
 }
 
-/* the window itself stays fully transparent, otherwise the corners outside the
-   rounding come out black; the bar is drawn by the box inside it */
+/* from edge to edge with straight corners, like Windows; the bar is drawn by the box inside the window */
 window#waybar {
     background: transparent;
     color: @on_surface;
 }
 window#waybar > box {   /* flat: one plain colour, no rim, no shine */
     background: @surface_container;
-    border-radius: 29px;
+    border-radius: 0;
+    padding: 0 6px;          /* luna-shell's Preview.first_x counts on it */
     border: none;
     box-shadow: none;
 }
@@ -54,14 +54,12 @@ tooltip {
 }
 #image.start:hover { background: alpha(@primary, 0.22); }
 
-/* search: M3 search-bar pill right after Start */
+/* search: just a magnifier, as wide as an app (54 px with its gaps: see Preview.first_x) */
 #custom-search {
-    min-width: 200px;
-    color: @on_surface_variant;
-    background: @surface_container_high;
-    border-radius: 22px;
-    padding: 0 22px 0 18px;
-    margin: 8px 6px;
+    min-width: 22px;
+    padding: 0 11px;
+    font-size: 18px;
+    color: @on_surface;
 }
 #custom-search:hover { color: @on_surface; background: alpha(@primary, 0.16); }
 

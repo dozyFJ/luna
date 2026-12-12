@@ -1,6 +1,6 @@
 # LUNA: the header on top, the side bar on the left, the shell on the right (luna-kitty)
 layout splits
-launch --allow-remote-control --var luna=head --title "Терминал" /usr/local/bin/luna-kitty head
+launch --spacing padding-v=5 --allow-remote-control --var luna=head --title "Терминал" /usr/local/bin/luna-kitty head
 launch --location=hsplit --bias=94 --allow-remote-control --var luna=side --title LUNA /usr/local/bin/luna-kitty side
 launch --location=vsplit --bias=80 --var luna=main
 focus

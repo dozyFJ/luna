@@ -45,6 +45,9 @@ main() {
             install -d -m 0755 /var/lib/luna
             ( umask 077; printf '%s\n' "$user" >/var/lib/luna/autologin-once )
         fi
+        # next to Windows the firmware may start Windows: ask it, once, for the entry LUNA started from
+        local cur; cur=$(efibootmgr 2>/dev/null | sed -n 's/^BootCurrent: *\([0-9A-Fa-f]\{4\}\).*/\1/p')
+        [[ -n $cur ]] && efibootmgr -q -n "$cur" >>"$log" 2>&1
         echo "LUNA_REBOOT" >>"$log"; sleep 2
         kill "$tailpid" 2>/dev/null
         systemctl reboot

@@ -1577,7 +1577,7 @@ tooltip label { color: @on_surface; }
         def fit_width(self, width):
             """Half a screen or less (split screen): the side bar folds to icons,
             buttons drop their words and the search gets shorter, so nothing is cut off."""
-            level = 2 if width < 560 else 1 if width < 900 else 0     # 1: half a screen, 2: a quarter
+            level = 2 if width < 760 else 1 if width < 900 else 0     # 1: half a screen, 2: a quarter
             if level == self.compact:
                 return False
             self.compact = level

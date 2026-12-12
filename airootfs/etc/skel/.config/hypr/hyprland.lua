@@ -26,10 +26,13 @@ local files    = "luna-files"
 local browser  = "firefox"
 
 -- the taskbar (Waybar) reserves its own ~68 px at the bottom
--- display scale from Settings (~/.config/luna/scale: 0.8, 1, 1.25, 1.5, 1.75, 2)
-local scale = tonumber((readline(home .. "/.config/luna/scale") or ""):match("^%d+%.?%d*$") or "1") or 1
-if scale < 0.5 or scale > 3 then scale = 1 end
--- resolution / refresh rate per screen from Settings (~/.config/luna/monitors: "NAME WxH@RATE")
+-- Screens (Settings › Система › Экран), all in ~/.config/luna:
+--   scale     "auto" (or no file) = from the screen's size and resolution; or 0.8 … 2
+--   monitors  "NAME WxH@RATE" per screen; a screen not listed uses its own best mode
+--   primary   the main screen's name: LUNA starts there, the others stand to its right
+local scale = tonumber((readline(home .. "/.config/luna/scale") or ""):match("^%d+%.?%d*$") or "")
+if scale and (scale < 0.5 or scale > 3) then scale = 1 end
+local primary = (readline(home .. "/.config/luna/primary") or ""):match("^[%w%-_.]+$")
 local modes = {}
 do
     local f = io.open(home .. "/.config/luna/monitors", "r")
@@ -41,36 +44,71 @@ do
         f:close()
     end
 end
-hl.monitor({ output = "", mode = "preferred", position = "auto", scale = scale })
-for name, mode in pairs(modes) do
-    hl.monitor({ output = name, mode = mode, position = "auto", scale = scale })
+
+-- 100 % on a usual desktop screen, more on small sharp ones; only steps that divide the picture evenly
+local function auto_scale(m)
+    local w, h = tonumber(m.width) or 0, tonumber(m.height) or 0
+    local mw, mh = (modes[m.name] or ""):match("^(%d+)x(%d+)@")      -- the mode about to be used
+    if mw then w, h = tonumber(mw), tonumber(mh) end
+    local mm = tonumber(m.physical_width) or 0
+    if w < 1 or h < 1 then return 1 end
+    local want = 1
+    if mm >= 100 and mm <= 2500 then want = w / (mm / 25.4) / 110 elseif h >= 2160 then want = 1.5 end
+    local best = 1
+    for _, s in ipairs({ 1.25, 1.5, 1.75, 2, 2.5, 3 }) do
+        if (w / s) % 1 == 0 and (h / s) % 1 == 0 and w / s >= 1000 and h / s >= 600
+            and math.abs(s - want) < math.abs(best - want) then best = s end
+    end
+    return best
 end
 
 -- laptop panel (eDP/LVDS/DSI): when an external screen is plugged in, LUNA uses only
 -- the external one, so nothing gets centred on a broken / closed laptop screen.
--- Keep both on with: echo on > ~/.config/luna/internal-screen
+-- Keep both on: Settings › Экран › «Экран ноутбука» (~/.config/luna/internal-screen: on)
 local function is_internal(name) return name:match("^eDP") or name:match("^LVDS") or name:match("^DSI") end
+local keep_internal = readline(home .. "/.config/luna/internal-screen") == "on"
+local told = {}
+local function set_screen(name, off, s)
+    local pos = name == primary and "0x0" or "auto"
+    local key = off and "off" or tostring(s)
+    if told[name] == key then return end        -- nothing new: don't set the screen up again
+    told[name] = key
+    if off then
+        hl.monitor({ output = name, disabled = true })
+    else
+        hl.monitor({ output = name, mode = modes[name] or "preferred", position = pos, scale = s })
+    end
+end
 local function pick_screens()
-    if readline(home .. "/.config/luna/internal-screen") == "on" then return end
     local ok, mons = pcall(hl.get_monitors, { all = true })
-    if not ok or not mons then return end
+    if not ok or type(mons) ~= "table" then return end
     local external = false
     for _, m in ipairs(mons) do
         if not is_internal(m.name) then external = true end
     end
     for _, m in ipairs(mons) do
-        if is_internal(m.name) then
-            if external and m.enabled then
-                hl.monitor({ output = m.name, disabled = true })
-            elseif not external and not m.enabled then
-                hl.monitor({ output = m.name, mode = modes[m.name] or "preferred", position = "auto", scale = scale })
-            end
-        end
+        set_screen(m.name, is_internal(m.name) and external and not keep_internal, scale or auto_scale(m))
     end
 end
+hl.monitor({ output = "", mode = "preferred", position = "auto", scale = scale or 1 })
+for name, mode in pairs(modes) do
+    hl.monitor({ output = name, mode = mode, position = name == primary and "0x0" or "auto", scale = scale or 1 })
+end
+if primary then
+    if not modes[primary] then
+        hl.monitor({ output = primary, mode = "preferred", position = "0x0", scale = scale or 1 })
+    end
+    hl.config({ cursor = { default_monitor = primary } })
+    hl.workspace_rule({ workspace = "1", monitor = primary, default = true })
+end
+pick_screens()                                  -- on a reload the screens are already known
+hl.timer(pick_screens, { timeout = 900, type = "oneshot" })   -- again once a changed mode is in use
 hl.on("hyprland.start", pick_screens)
 hl.on("monitor.added", pick_screens)
-hl.on("monitor.removed", pick_screens)
+hl.on("monitor.removed", function(m)
+    if m and m.name and told[m.name] ~= "off" then told[m.name] = nil end
+    pick_screens()
+end)
 
 hl.env("XCURSOR_SIZE", "24")
 hl.env("HYPRCURSOR_SIZE", "24")
@@ -286,6 +324,84 @@ key(mod .. " + SHIFT + T", hl.dsp.exec_cmd("luna theme pick"))
 for _, m in ipairs({ mod, "ALT" }) do
     key(m .. " + mouse:272", hl.dsp.window.drag(),   { mouse = true })
     key(m .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
+end
+
+-- dragging a window: tell luna-shell, it shows the layouts at the top of the screen (like Windows).
+-- Apps that draw their own header ask Hyprland to move them; the terminal's header is only text,
+-- so it is carried from here.
+-- A drag = the window moves exactly with the pointer while the button is down. No processes are started.
+do
+    local file = (os.getenv("XDG_RUNTIME_DIR") or "/tmp") .. "/luna-drag"
+    local HEADER = 46
+    local last, on, ticks, timer, grab, pulled = nil, false, 0, nil, nil, nil
+    local mover = nil
+    local function say(s)
+        local f = io.open(file, "w")
+        if f then f:write(s); f:close() end
+    end
+    local function xy(v) if not v then return 0, 0 end return v.x or v[1] or 0, v.y or v[2] or 0 end
+    local function win(what, args)
+        args.window = "address:" .. pulled.a
+        pcall(function() hl.dispatch(hl.dsp.window[what](args)) end)
+    end
+    local function carry()                          -- the window follows the pointer
+        local p = hl.get_cursor_pos()
+        if not pulled or not p then mover:set_enabled(false); return end
+        local px, py = xy(p)
+        if px ~= pulled.px or py ~= pulled.py then
+            pulled.px, pulled.py = px, py
+            win("move", { x = math.floor(px - pulled.dx), y = math.floor(py - pulled.dy) })
+        end
+    end
+    local function pull(w, sw, sh, px, py)          -- out of the tiles, a bit smaller when it was wide
+        local x, y = xy(w.at)
+        local m = hl.get_monitor_at_cursor()
+        local mw = m and m.width / (m.scale or 1) or sw
+        local mh = m and m.height / (m.scale or 1) or sh
+        local nw, nh = math.floor(math.min(sw, mw * 0.6)), math.floor(math.min(sh, mh * 0.7))
+        pulled = { a = w.address, dx = (grab.x - x) * nw / sw, dy = grab.y - y }
+        win("float", { action = "enable" }); win("resize", { x = nw, y = nh })
+        on = true; say(w.address); timer:set_enabled(false)
+        if mover then mover:set_enabled(true) else mover = hl.timer(carry, { timeout = 16, type = "repeat" }) end
+        carry()
+    end
+    local function look()
+        ticks = ticks + 1
+        local w, p = hl.get_active_window(), hl.get_cursor_pos()
+        if on or ticks > 600 or not w or not p then timer:set_enabled(false); return end
+        local x, y = xy(w.at); local sw, sh = xy(w.size); local px, py = xy(p)
+        local ours = w.class == "kitty"
+        if ticks == 1 and ours and not w.floating and (tonumber(w.fullscreen) or 0) == 0
+            and grab and grab.x > x + 8 and grab.x < x + sw - 8 and grab.y > y + 4 and grab.y < y + HEADER then
+            grab.a = w.address
+        end
+        if grab and grab.a == w.address and not pulled and math.abs(px - grab.x) + math.abs(py - grab.y) > 24 then
+            pull(w, sw, sh, px, py)
+            return
+        end
+        if last and last.a == w.address and last.sw == sw and last.sh == sh then
+            local mx, my = px - last.px, py - last.py
+            if math.abs(mx) + math.abs(my) >= 4
+                and math.abs(x - last.x - mx) <= 3 and math.abs(y - last.y - my) <= 3 then
+                on = true; say(w.address); timer:set_enabled(false); return
+            end
+        end
+        last = { a = w.address, x = x, y = y, sw = sw, sh = sh, px = px, py = py }
+    end
+    hl.bind("mouse:272", function()
+        last, on, ticks, pulled, grab = nil, false, 0, nil, nil
+        local p = hl.get_cursor_pos()
+        if p then grab = { x = p.x or p[1], y = p.y or p[2] } end
+        if timer then timer:set_enabled(true) else timer = hl.timer(look, { timeout = 70, type = "repeat" }) end
+    end, { non_consuming = true, ignore_mods = true })
+    hl.bind("mouse:272", function()
+        if timer then timer:set_enabled(false) end
+        if on then on = false; say("") end
+        if pulled then                              -- back into the tiles where it was let go; luna-shell then
+            mover:set_enabled(false)                -- puts it into the chosen zone, if any
+            win("float", { action = "disable" }); pulled = nil
+        end
+    end, { non_consuming = true, ignore_mods = true, release = true })
 end
 
 local media = { locked = true, repeating = true }

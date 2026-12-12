@@ -1868,14 +1868,16 @@ undershoot, overshoot { background: none; }
                 moving |= abs(t - x) > 0.4 or abs(vel) > 0.05
             self.tick_n += 1
             mm = time.strftime("%H:%M")
-            if moving or (self.mode == "media" and self.tick_n % 3 == 0):
+            # also once at the start: a new surface takes all input, and the hidden island would
+            # swallow clicks at the top of the screen until its first message
+            if moving or self.last_rect is None or (self.mode == "media" and self.tick_n % 3 == 0):
                 self.da.queue_draw()
                 hidden = self.mode == "idle" and self.h < 6
                 rect = (0, 0, 0, 0) if hidden else (int((self.SW - self.w) / 2), 0, int(self.w) + 1, int(self.h) + 1)
                 if rect != self.last_rect:
-                    self.last_rect = rect
                     gw = self.get_window()
-                    if gw:
+                    if gw and self.get_mapped() and self.tick_n > 30:
+                        self.last_rect = rect
                         reg = cairo.Region() if hidden else cairo.Region(cairo.RectangleInt(*rect))
                         gw.input_shape_combine_region(reg, 0, 0)
             return True
@@ -1963,7 +1965,7 @@ undershoot, overshoot { background: none; }
     class Preview(Gtk.Window):
         """Rest the pointer on an app in the bar: its windows as live thumbnails, like Windows.
         Waybar does not report hovering, so the pointer is asked from Hyprland's socket (5x/s, no processes)."""
-        TICK, BAR, W, H = 200, 68, 236, 140
+        TICK, BAR, W, H = 200, 58, 236, 140
 
         def __init__(self):
             super().__init__()
@@ -2002,7 +2004,7 @@ undershoot, overshoot { background: none; }
                     mods = f.read()
             except OSError:
                 pass
-            x = 12 + 62 + (256 if '"custom/search"' in mods else 0) + (68 if '"custom/desks"' in mods else 0)
+            x = 6 + 62 + (54 if '"custom/search"' in mods else 0) + (68 if '"custom/desks"' in mods else 0)
             try:
                 with open(f"{RUN}/luna-slots/pages") as f:
                     x += 42 if int(f.read() or 1) > 1 else 0
@@ -2018,7 +2020,7 @@ undershoot, overshoot { background: none; }
             disp = Gdk.Display.get_default()
             mon = disp.get_monitor_at_point(px, py); g = mon.get_geometry()
             x, y, slot = px - g.x, py - g.y, None
-            if y >= g.height - self.BAR and y < g.height - 10:
+            if y >= g.height - self.BAR:
                 n = (x - self.first_x()) // 44
                 if 0 <= n < 8 and self.item(n):
                     slot = n
@@ -2138,8 +2140,149 @@ undershoot, overshoot { background: none; }
             if wins:
                 threading.Thread(target=work, daemon=True).start()
 
+    class SnapBar(Gtk.Window):
+        """Window layouts at the top of the screen while a window is dragged, like Windows 11.
+        Hyprland's config writes the window's address to $XDG_RUNTIME_DIR/luna-drag when a drag starts and
+        empties the file on release. The surface only shows things: the pointer goes through it."""
+        W, H, PAD, GAP, TOP = 92, 58, 6, 8, 12
+
+        def __init__(self):
+            super().__init__()
+            sys.path.insert(0, "/usr/local/lib/luna")
+            import lunaui
+            self.ui = lunaui
+            vis = self.get_screen().get_rgba_visual()
+            if vis:
+                self.set_visual(vis)
+            self.set_app_paintable(True)
+            LS.init_for_window(self); LS.set_namespace(self, "luna-snapbar"); LS.set_layer(self, LS.Layer.OVERLAY)
+            for e in (LS.Edge.TOP, LS.Edge.BOTTOM, LS.Edge.LEFT, LS.Edge.RIGHT):
+                LS.set_anchor(self, e, True)
+            LS.set_exclusive_zone(self, -1); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            self.area = Gtk.DrawingArea(); self.add(self.area); self.area.show()
+            self.area.connect("draw", self.draw)
+            through = lambda *_: (self.get_window().input_shape_combine_region(cairo.Region(), 0, 0), self.area.queue_draw())[0]
+            self.connect("realize", through); self.connect_after("map", through)
+            self.addr, self.hot, self.mon, self.mons, self.ticks = "", None, None, [], 0
+            self.file = f"{RUN}/luna-drag"
+            try:
+                os.unlink(self.file)
+            except OSError:
+                pass
+            GLib.timeout_add(120, self.idle)
+
+        def dragged(self):
+            try:
+                with open(self.file) as f:
+                    a = f.read().strip()
+            except OSError:
+                return ""
+            return a if re.fullmatch(r"0x[0-9a-f]+", a) else ""
+
+        def idle(self):
+            a = self.dragged()
+            if not a:
+                return True
+            try:
+                self.mons = json.loads(Preview.ask(self, "j/monitors") or "[]")
+            except ValueError:
+                self.mons = []
+            self.addr, self.hot, self.mon, self.ticks = a, None, None, 0
+            if luna_conf("SNAP_BAR", "1") != "0" and self.follow():
+                GLib.timeout_add(33, self.follow)
+                return False
+            GLib.timeout_add(1000, self.idle)
+            return False
+
+        def size(self, m):
+            sc = m.get("scale") or 1
+            w, h = m["width"] / sc, m["height"] / sc
+            return (h, w) if m.get("transform", 0) % 2 else (w, h)
+
+        def boxes(self):
+            """[(x, y, zone, (x, y, w, h))] of the little layouts, on this screen."""
+            cw, n = self.W + 2 * self.PAD, len(self.ui.LAYOUTS)
+            sw = self.size(self.mon)[0]
+            while n > 1 and n * cw + (n + 1) * self.GAP > sw - 24:
+                n -= 1
+            tot = n * cw + (n + 1) * self.GAP
+            x0 = (sw - tot) / 2
+            cards = [(x0 + self.GAP + i * (cw + self.GAP), self.TOP + self.GAP) for i in range(n)]
+            zones = [(i, z, (cx + self.PAD + z[0] * self.W + 1.5, cy + self.PAD + z[1] * self.H + 1.5,
+                             z[2] * self.W - 3, z[3] * self.H - 3))
+                     for i, (cx, cy) in enumerate(cards) for z in self.ui.LAYOUTS[i]]
+            return (x0, self.TOP, tot, self.H + 2 * self.PAD + 2 * self.GAP), cards, zones
+
+        def follow(self):
+            self.ticks += 1
+            if not self.dragged() or self.ticks > 3600:
+                hot, addr = self.hot, self.addr
+                self.hide(); self.hot = self.mon = None
+                if hot:
+                    GLib.timeout_add(60, lambda: (self.ui.snap(addr, hot[1]), False)[1])   # Hyprland drops it first
+                GLib.timeout_add(120, self.idle)
+                return False
+            m = re.match(r"(-?\d+), *(-?\d+)", Preview.ask(self, "cursorpos"))
+            if not m:
+                return True
+            px, py = int(m[1]), int(m[2])
+            on = next((o for o in self.mons if o["x"] <= px < o["x"] + self.size(o)[0]
+                       and o["y"] <= py < o["y"] + self.size(o)[1]), None)
+            if on is None:
+                return True
+            if on is not self.mon:
+                self.mon, self.hot = on, None
+                LS.set_monitor(self, Gdk.Display.get_default().get_monitor_at_point(px, py))
+                if not self.get_visible():
+                    self.show()
+                self.area.queue_draw()
+            x, y = px - on["x"], py - on["y"]
+            hot = next(((i, z) for i, z, (zx, zy, zw, zh) in self.boxes()[2]
+                        if zx - 2 <= x <= zx + zw + 2 and zy - 2 <= y <= zy + zh + 2), None)
+            if hot is None and self.hot and y < self.TOP + 8 and y >= 0:
+                hot = self.hot                       # pushed against the top edge: keep the choice
+            if hot != self.hot:
+                self.hot = hot
+                self.area.queue_draw()
+            return True
+
+        def draw(self, w, cr):
+            if not self.mon:
+                return False
+            ctx = self.get_style_context()
+
+            def ink(name, alpha, fallback=(0.5, 0.6, 0.7)):
+                ok, c = ctx.lookup_color(name)
+                cr.set_source_rgba(*((c.red, c.green, c.blue) if ok else fallback), alpha)
+
+            def rr(x, y, ww, hh, r):
+                r = min(r, ww / 2, hh / 2)
+                cr.new_sub_path()
+                for cx, cy, a in ((x + ww - r, y + r, -90), (x + ww - r, y + hh - r, 0), (x + r, y + hh - r, 90), (x + r, y + r, 180)):
+                    cr.arc(cx, cy, r, math.radians(a), math.radians(a + 90))
+                cr.close_path()
+            if self.hot:                             # where the window will land
+                gx, gy, gw, gh = self.ui.zone_rect(self.mon, self.hot[1])
+                rr(gx - self.mon["x"], gy - self.mon["y"], gw, gh, 16)
+                ink("primary", 0.22); cr.fill_preserve(); ink("primary", 0.9); cr.set_line_width(2); cr.stroke()
+            (bx, by, bw, bh), cards, zones = self.boxes()
+            rr(bx, by, bw, bh, 20); ink("surface_container_high", 0.97, (0.1, 0.15, 0.18)); cr.fill_preserve()
+            ink("outline_variant", 0.7); cr.set_line_width(1); cr.stroke()
+            for i, (cx, cy) in enumerate(cards):
+                rr(cx, cy, self.W + 2 * self.PAD, self.H + 2 * self.PAD, 12)
+                ink("on_surface", 0.12 if self.hot and self.hot[0] == i else 0.06); cr.fill()
+            for i, z, box in zones:
+                rr(*box, 6)
+                if (i, z) == self.hot:
+                    ink("primary", 1)
+                else:
+                    ink("on_surface", 0.22)
+                cr.fill()
+            return False
+
     panels = {"sidebar": Hub(), "cc": Control(), "start": Start(), "search": Search(), "desks": Desks()}
     preview = Preview() if luna_conf("BAR_PREVIEW", "1") != "0" else None     # keeps its own timer
+    snapbar = SnapBar()                      # window layouts while dragging; SNAP_BAR=0 turns them off
     TAB_OF = {"calendar": "cal", "cal": "cal", "notif": "notif", "notifications": "notif"}
     island = [None]
     if os.environ.get("LUNA_ISLAND", "1") != "0" and luna_conf("ISLAND", "1") != "0":

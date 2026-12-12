@@ -8,6 +8,8 @@ Double-click the header to maximize. The ⋮ menu holds the app's options.
     lunaui.titlebar(win, "Очистка", icon="user-trash-full",
                     menu=[("Проверить снова", win.rescan), None, ("О программе", about)])
 """
+import threading
+import time
 import json, os, subprocess
 import gi
 gi.require_version("Gtk", "3.0")
@@ -188,15 +190,8 @@ def _client(win):
     return ([c for c in mine if c.get("title") == win.get_title()] or mine or [{}])[0]
 
 
-def snap(addr, zone):
-    """Put window `addr` into zone (x, y, w, h fractions) of its screen, floating, gaps like the tiles."""
-    c = next((c for c in hypr_json("clients") or [] if c.get("address") == addr), None)
-    if not c:
-        return
-    mons = hypr_json("monitors") or []
-    m = next((m for m in mons if m.get("id") == c.get("monitor")), mons[0] if mons else None)
-    if not m:
-        return
+def zone_rect(m, zone):
+    """(x, y, w, h) on the desktop of `zone` on Hyprland's monitor record `m`, with gaps like the tiles."""
     sc = m.get("scale") or 1
     mw, mh = m["width"] / sc, m["height"] / sc
     if m.get("transform", 0) % 2:
@@ -211,14 +206,44 @@ def snap(addr, zone):
     y1 += (GAP_IN if fy > 0.001 else 0) + BORDER
     x2 -= (GAP_IN if fx + fw < 0.999 else 0) + BORDER
     y2 -= (GAP_IN if fy + fh < 0.999 else 0) + BORDER
+    return int(x1), int(y1), int(x2 - x1), int(y2 - y1)
+
+
+def snap(addr, zone):
+    """Put window `addr` into zone (x, y, w, h fractions) of its screen, floating, gaps like the tiles."""
+    c = next((c for c in hypr_json("clients") or [] if c.get("address") == addr), None)
+    if not c:
+        return
+    mons = hypr_json("monitors") or []
+    m = next((m for m in mons if m.get("id") == c.get("monitor")), mons[0] if mons else None)
+    if not m:
+        return
+    x, y, zw, zh = zone_rect(m, zone)
     w = f'window = "address:{addr}"'
     if c.get("fullscreen", 0) == 1:
         maximize(addr)
     elif c.get("fullscreen", 0):
         dispatch(f"hl.dsp.window.fullscreen({{ {w} }})")
     dispatch(f'hl.dsp.window.float({{ action = "enable", {w} }})')
-    dispatch(f"hl.dsp.window.resize({{ x = {int(x2 - x1)}, y = {int(y2 - y1)}, {w} }})")
-    dispatch(f"hl.dsp.window.move({{ x = {int(x1)}, y = {int(y1)}, {w} }})")
+    def place():
+        dispatch(f"hl.dsp.window.resize({{ x = {zw}, y = {zh}, {w} }})")
+        dispatch(f"hl.dsp.window.move({{ x = {x}, y = {y}, {w} }})")
+
+    def again():
+        # an app folds its bars only after it got narrower, and until then Hyprland keeps it at its old minimum
+        for n in range(3):
+            time.sleep(0.5)
+            now = next((c for c in hypr_json("clients") or [] if c.get("address") == addr), None)
+            if not now or not now.get("floating") or now.get("at") != was[0]:
+                return                                 # closed, tiled or moved on meanwhile
+            if n == 0:                                 # the app may still draw itself wider: ask it once more
+                dispatch(f"hl.dsp.window.resize({{ x = {zw - 2}, y = {zh}, {w} }})"); time.sleep(0.1)
+            elif abs(now["size"][0] - zw) <= 2 and abs(now["size"][1] - zh) <= 2:
+                return
+            place()
+    place()
+    was = [next((c.get("at") for c in hypr_json("clients") or [] if c.get("address") == addr), None)]
+    threading.Thread(target=again).start()
 
 
 def unsnap(addr):
@@ -319,10 +344,13 @@ def track_width(win, cb):
     """Call cb(width) when the window's width may have changed.
     GTK never allocates less than the window's minimum, so a split-screen tile narrower
     than that would only show a cut-off window: ask Hyprland how wide the tile really is."""
-    pending = [None]
+    pending, late, tried = [None], [None], [None]
 
-    def check():
-        pending[0] = None
+    def check(is_late=False):
+        if is_late:
+            late[0] = None
+        else:
+            pending[0] = None
         w = win.get_allocated_width()
         tile = None
         try:
@@ -335,7 +363,8 @@ def track_width(win, cb):
         except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             pass
         cb(w)
-        if tile and win.get_allocated_width() > tile[0]:
+        if tile and win.get_allocated_width() > tile[0] and tried[0] != (tile, win.get_allocated_width(), is_late):
+            tried[0] = (tile, win.get_allocated_width(), is_late)       # ask once: a real minimum width stays
             # the content just got narrower: GTK keeps the old, too wide size until asked
             GLib.idle_add(lambda: (win.resize(*tile), False)[1])
         return False
@@ -343,6 +372,8 @@ def track_width(win, cb):
     def poke(*_):
         if pending[0] is None:
             pending[0] = GLib.timeout_add(150, check)
+        if late[0] is None:                      # and once more when a move / snap has settled
+            late[0] = GLib.timeout_add(900, check, True)
         return False
     win.connect("size-allocate", poke)
     win.connect("configure-event", poke)
