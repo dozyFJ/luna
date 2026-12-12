@@ -1,0 +1,50 @@
+#!/bin/bash
+# luna-get — install or remove packages from the official repositories in a visible terminal.
+#   luna-get [-t TITLE] [--optional "PKG PKG"] [--enable SERVICE] [--no-wait] PKG...
+#   luna-get --remove [-t TITLE] PKG...
+# The user types the password (sudo) and pacman asks before it changes anything.
+# An installed system is upgraded as a whole (Arch does not support partial upgrades), but while
+# Secure Boot does not trust this computer's key yet, the kernel that starts is left alone.
+main() {
+    local title="" optional="" wait=1 remove=0 services=() pk=() p rc=0
+    while (( $# )); do
+        case $1 in
+            -t) title=$2; shift 2 ;;
+            --optional) optional=$2; shift 2 ;;
+            --enable) services+=("$2"); shift 2 ;;
+            --no-wait) wait=0; shift ;;
+            --remove) remove=1; shift ;;
+            *) pk+=("$1"); shift ;;
+        esac
+    done
+    for p in "${pk[@]}" $optional "${services[@]}"; do
+        [[ $p =~ ^[a-z0-9@_][a-zA-Z0-9@._+-]*$ ]] || { echo "luna-get: недопустимое имя: $p" >&2; return 2; }
+    done
+    (( ${#pk[@]} )) || { echo "usage: luna-get [--remove] [-t TITLE] PKG..." >&2; return 2; }
+    echo "LUNA: ${title:-${pk[*]}}"
+    if (( remove )); then
+        echo "Удаление. Потребуется ваш пароль."; echo
+        sudo pacman -Rs "${pk[@]}" || rc=$?
+    else
+        echo "Установка из официальных репозиториев Arch. Потребуется ваш пароль."; echo
+        local up=(-Su) hold=() sb=/usr/local/lib/luna/luna-sbsign
+        if [[ -d /run/archiso ]]; then
+            up=(-S)
+        elif [[ -x $sb ]] && sudo -v && ! sudo "$sb" --trusted; then
+            hold=(--ignore linux-zen,linux-zen-headers)
+            echo "Ключ Secure Boot ещё не подтверждён, поэтому ядро пока не обновляется."; echo
+        fi
+        sudo pacman -Sy --needed --noconfirm archlinux-keyring || rc=$?
+        if (( rc == 0 )); then
+            for p in $optional; do pacman -Si "$p" >/dev/null 2>&1 && pk+=("$p"); done
+            sudo pacman "${up[@]}" --needed "${hold[@]}" "${pk[@]}" || rc=$?
+        fi
+        if (( rc == 0 && ${#services[@]} )); then sudo systemctl enable --now "${services[@]}" || rc=$?; fi
+    fi
+    echo
+    if (( rc == 0 )); then echo "Готово."
+    else echo "Не получилось (код $rc). Если вы сами отказались, всё в порядке; иначе проверьте интернет и попробуйте ещё раз."; fi
+    if (( wait )); then echo "Нажмите Enter, чтобы закрыть окно."; read -r _; fi
+    return "$rc"
+}
+main "$@"; exit $?

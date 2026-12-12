@@ -408,7 +408,7 @@ def terminal_command(r):
     if r["kind"] == "arch":
         c = f"echo 'Установка пакета {slug(r['name'])}. Потребуется ваш пароль.'; echo; sudo pacman -U {q}"
     else:
-        c = ("command -v flatpak >/dev/null || { echo 'Сначала нужен Flatpak, потребуется ваш пароль.'; sudo pacman -S --needed flatpak; }; "
+        c = ("command -v flatpak >/dev/null || /usr/local/lib/luna/luna-get --no-wait -t Flatpak flatpak; "
              "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; "
              f"flatpak install --user {'--from ' if r['kind'] == 'flatpakref' else ''}{q}")
     return c + "; echo; echo 'Окно можно закрыть.'; read -r _"
@@ -474,8 +474,7 @@ def gui(path):
             if self.auto:                                     # exactly as tall as the text needs
                 self.resize(self.w, self.v.get_preferred_height_for_width(self.w)[1] + 52)
 
-    PRISM = ("echo 'Prism Launcher: свободный лаунчер Minecraft из репозитория Arch. Потребуется ваш пароль.'; echo; "
-             "sudo pacman -S --needed prismlauncher jre21-openjdk; echo; echo 'Окно можно закрыть.'; read -r _")
+    PRISM = "/usr/local/lib/luna/luna-get -t 'Prism Launcher, лаунчер Minecraft' prismlauncher jre21-openjdk"
 
     def ask_jar(w, r):
         items = [L(r["name"], "ap-big"), L(f"программа Java · {r['size'] / 1048576:.1f} МБ", "ap-muted")]
@@ -488,7 +487,7 @@ def gui(path):
             pk = java_package(r["java"])
 
             def install_java():
-                p = term(f"echo 'Установка Java ({pk}). Потребуется ваш пароль.'; echo; sudo pacman -S --needed {pk}")
+                p = term(f"/usr/local/lib/luna/luna-get -t Java {pk}")
                 if p:
                     GLib.timeout_add(800, lambda: p.poll() is None or (again(), False)[1])
 
@@ -557,7 +556,7 @@ def gui(path):
                     bs.append(B("Доставить…", lambda: term(
                         "echo 'Ищу пакеты с нужными библиотеками. Потребуется ваш пароль.'; sudo pacman -Fy; p=''; for l in " + libs +
                         "; do x=$(pacman -Fq /usr/lib/$l | head -n1); [ -n \"$x\" ] && p=\"$p ${x##*/}\" || echo \"не найдено: $l\"; done; "
-                        "[ -n \"$p\" ] && sudo pacman -S --needed $p; echo; echo 'Окно можно закрыть.'; read -r _")))
+                        "[ -n \"$p\" ] && /usr/local/lib/luna/luna-get --no-wait $p; echo; echo 'Окно можно закрыть.'; read -r _")))
                 bs.append(B("Открыть", lambda: (subprocess.Popen([sys.argv[0], "run", rec["id"]], start_new_session=True), w.destroy()), True))
                 w.page(its, bs)
             threading.Thread(target=work, daemon=True).start()

@@ -444,7 +444,7 @@ HINTS = [
     (r"Elevation failed", "Установщик не смог перезапустить себя с правами администратора."),
     (r"Library (\S+\.dll) .*not found|could not load .*?(\S+\.dll)", "Не хватает библиотеки {0}. Попробуйте «Winetricks» в настройках программы."),
     (r"(?i)vulkan|vk_error|dxvk.*(fail|error)", "Ошибка Vulkan/DXVK. Выключите DXVK в настройках программы или установите драйвер Vulkan."),
-    (r"(?i)mscoree|\.net framework|clr", "Программе нужен .NET. Включите Wine Mono или поставьте dotnet через Winetricks."),
+    (r"(?i)mscoree|\.net framework|clr", "Программе нужен .NET: «Приложения Windows» → «Настройки» программы → «.NET Framework 4.8»."),
     (r"(?i)d3d(x9|compiler)_\d+|msvcp\d+|vcruntime\d+", "Игре не хватает библиотек. «Приложения Windows» → «Настройки» программы → «Набор для игр»."),
     (r"(?i)anti.?cheat|easyanticheat|battleye|vanguard", "Античит на уровне ядра в Wine не работает — это ограничение, а не ошибка LUNA."),
     (r"(?i)bad EXE format|not a valid win32|ARM64", "Файл не для x86/x64 — Wine его не запустит."),
@@ -489,11 +489,9 @@ def install_command():
     pk = ["wine", "wine-mono", "wine-gecko", "winetricks", "icoutils", "vulkan-icd-loader"] + vulkan_packages()
     # what Wine loads only if it is there: secure connections, sound, video inside programs, gamepads.
     # Only those the repositories really have: one wrong name would stop the whole installation.
-    extra = ("gnutls|alsa-lib|alsa-plugins|libpulse|gst-plugins-(base|good|bad|ugly)|gst-libav|sdl2-compat|"
-             "v4l-utils|libxcomposite|libxinerama|opencl-icd-loader|samba|cups")
-    return ("echo 'Установка Wine для программ Windows (около 1 ГБ) и библиотек для него. Потребуется пароль.'; echo; "
-            "sudo pacman -S --needed " + " ".join(pk) + " $(pacman -Ssq '^(" + extra + ")$' | sort -u)"
-            "; echo; echo 'Готово — окно можно закрыть.'; read -r _")
+    extra = ("gnutls alsa-lib alsa-plugins libpulse gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly "
+             "gst-libav sdl2-compat v4l-utils libxcomposite libxinerama opencl-icd-loader samba cups")
+    return ("/usr/local/lib/luna/luna-get -t 'Wine для программ Windows, около 1 ГБ' --optional '" + extra + "' " + " ".join(pk))
 
 
 # ── GTK ───────────────────────────────────────────────────────────
@@ -1082,6 +1080,7 @@ def gui(argv):
                     d.response(1)
                     Runner(title + " · " + a["name"], a, parent=self.win).run([(title, ["winetricks", "-q", "--unattended"] + vs, 1.0, None)])
                 tools.add(button("Набор для игр", lambda: pack("Набор для игр", GAME_VERBS)))
+                tools.add(button(".NET Framework 4.8", lambda: pack(".NET Framework 4.8, это долго", ["dotnet48"])))
                 tools.add(button("Шрифты Windows", lambda: pack("Шрифты Windows", ["corefonts"])))
             tools.add(button("Открыть диск C:", lambda: Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(drive_c(a)), None)))
             tools.add(button("Ярлык…", lambda: self.shortcut_for(a, d)))

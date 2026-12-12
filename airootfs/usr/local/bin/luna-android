@@ -194,7 +194,7 @@ def setup_command(gapps=True):
         "echo; echo 'Видеокарта без поддержки Mesa (NVIDIA или виртуальная машина): включаю программную отрисовку.'; "
         "sudo sh -c \"grep -q '^ro.hardware.gralloc' /var/lib/waydroid/waydroid_base.prop || "
         "printf 'ro.hardware.gralloc=default\\nro.hardware.egl=swiftshader\\n' >> /var/lib/waydroid/waydroid_base.prop\"; ")
-    pkg = "" if shutil.which("waydroid") else "sudo pacman -S --needed waydroid python-pyclip && "
+    pkg = "" if shutil.which("waydroid") else "/usr/local/lib/luna/luna-get --no-wait -t Waydroid waydroid python-pyclip && "
     return ("echo 'Установка Android (Waydroid). Потребуется пароль.'; echo; " + pkg +
             "echo && echo 'Загрузка образа Android (около 1 ГБ" + (", с Google Play" if gapps else "") + ")…' && "
             "sudo waydroid init -f -s " + ("GAPPS" if gapps else "VANILLA") + " && " + soft +

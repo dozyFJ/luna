@@ -26,7 +26,7 @@ G = dict(chip="󰘚", home="", pc="", wifi="", bt="", brush="", a
          keyboard="", check="", plus="", trash="", eye="", desk="",
          power="", reboot="", logout="", copy="", leaf="", rocket="",
          gauge="", edge="", island="", eth="", folder="", pencil="",
-         star="", ext="", tag="")
+         star="", ext="", puzzle="\uf12e", tag="")
 
 PAGES = [  # id, title, glyph, subtitle (home cards / search)
     ("home", "Главная", G["home"], ""),
@@ -38,6 +38,7 @@ PAGES = [  # id, title, glyph, subtitle (home cards / search)
     ("accounts", "Учётные записи", G["user"], "Профиль, аватар, пароль, другие пользователи"),
     ("time", "Время и язык", G["clock"], "Часовой пояс, язык, раскладки клавиатуры"),
     ("drivers", "Драйверы", G["chip"], "Автопоиск и установка драйверов"),
+    ("addons", "Дополнения", G["puzzle"], "Java, .NET, кодеки, шрифты, библиотеки"),
     ("updates", "Обновления", G["update"], "Обновление системы и приложений"),
     ("about", "О системе", G["info"], "Устройство, процессор, память, версия"),
 ]
@@ -75,6 +76,7 @@ SEARCH = [
     ("time", "Синхронизация времени", "ntp интернет время"),
     ("time", "Язык системы", "русский английский украинский локаль"),
     ("time", "Раскладки клавиатуры", "клавиатура язык ввода eng рус"),
+    ("addons", "Дополнения к системе", "java джава minecraft майнкрафт net дотнет библиотеки кодеки шрифты mono flatpak скачать компоненты rar архив"),
     ("drivers", "Драйверы", "видеокарта nvidia amd intel wi-fi звук принтер отпечаток bluetooth прошивка bios микрокод"),
     ("updates", "Обновления", "pacman обновить пакеты github версия luna перезагрузка"),
     ("updates", "Восстановление", "среда восстановления откат загрузка пароль сброс особые варианты загрузки"),
@@ -161,12 +163,43 @@ def drivers_cmd(items):
     """Visible-terminal command installing the missing packages of items (official repos, pacman)."""
     pk = sorted({p for it in items for p in it["missing"]})
     sv = sorted({x for it in items for x in it.get("services", [])})
-    sync = "-Sy" if os.path.isdir("/run/archiso") else "-Syu"   # installed system: no partial upgrades
     reboot = any(p in pk for p in ("nvidia-open-dkms", "broadcom-wl-dkms", "intel-ucode", "amd-ucode"))
-    return ("echo 'LUNA: установка драйверов из официальных репозиториев Arch. Потребуется пароль.'; echo; "
-            "sudo pacman " + sync + " --needed " + " ".join(shlex.quote(p) for p in pk)
-            + (" && sudo systemctl enable --now " + " ".join(sv) if sv else "")
-            + "; echo; echo 'Готово." + (" Перезагрузите компьютер." if reboot else "") + " Окно закроется через 5 секунд.'; sleep 5")
+    return get_cmd("Драйверы" + (", потом перезагрузите компьютер" if reboot else ""), pk, sv)
+
+
+def get_cmd(title, pk, services=(), remove=False):
+    """Command for a visible terminal: luna-get keeps the kernel safe while Secure Boot lacks our key."""
+    tool = os.path.join(os.environ.get("LUNA_LIB", "/usr/local/lib/luna"), "luna-get")
+    return " ".join([shlex.quote(tool)] + (["--remove"] if remove else []) + ["-t", shlex.quote(title)]
+                    + ["--enable " + shlex.quote(s) for s in services] + [shlex.quote(p) for p in pk])
+
+
+# «Дополнения к системе»: section -> (title, what for, packages)
+ADDONS = [
+    ("Java и Minecraft", [
+        ("Java 8", "Старые версии Minecraft (до 1.16) и старые лаунчеры", ["jre8-openjdk"]),
+        ("Java 17", "Minecraft 1.18–1.20.4", ["jre17-openjdk"]),
+        ("Java 21", "Minecraft 1.20.5–1.21 и большинство новых программ", ["jre21-openjdk"]),
+        ("Java, самая новая", "Для программ, которым мало Java 21", ["jre-openjdk"]),
+        ("Prism Launcher", "Свободный лаунчер Minecraft с модами", ["prismlauncher"])]),
+    (".NET", [
+        (".NET 10", "Программы .NET для Linux", ["dotnet-runtime", "aspnet-runtime"]),
+        (".NET 8", "Программы, которым нужна именно восьмая версия", ["dotnet-runtime-8.0"]),
+        ("Mono", "Старые программы .NET Framework для Linux", ["mono"])]),
+    ("Игры", [
+        ("GameMode и MangoHud", "Больше скорости в играх, счётчик кадров на экране", ["gamemode", "mangohud"])]),
+    ("Видео, шрифты, архивы", [
+        ("Кодеки", "Видео и музыка любых форматов", ["ffmpeg", "gst-plugins-good", "gst-plugins-bad", "gst-plugins-ugly", "gst-libav"]),
+        ("Шрифты вместо Arial и Times", "Документы Word выглядят как в Windows", ["ttf-liberation"]),
+        ("Китайские, японские, корейские шрифты", "Вместо квадратиков на сайтах и в играх", ["noto-fonts-cjk"]),
+        ("Архивы RAR, 7z, ZIP", "Распаковка любых архивов", ["unrar", "7zip", "unzip"])]),
+    ("Программы и разработка", [
+        ("Flatpak", "Магазин Flathub: файлы .flatpakref двойным щелчком", ["flatpak"]),
+        ("FUSE для AppImage", "Нужен редким AppImage, которые не открываются сами", ["fuse2"]),
+        ("Инструменты сборки", "Компилятор и всё для сборки программ из исходников", ["base-devel", "git"]),
+        ("Node.js", "JavaScript и npm", ["nodejs", "npm"]),
+        (".NET SDK", "Разработка на C#", ["dotnet-sdk"])]),
+]
 
 
 def size_text(n):
@@ -682,6 +715,8 @@ tooltip label { color: @on_surface; }
             self.set_default_size(1080, 720)
             self.set_icon_name("preferences-system")
             self.page_id = None
+            # back from the terminal: show what is installed now
+            self.connect("focus-in-event", lambda *_: (self.page_id == "addons" and getattr(self, "addons_dirty", False) and self.addons_check(), False)[1])
             lunaui.titlebar(self, "Настройки", icon="preferences-system", menu=[
                 ("Найти параметр   Ctrl+F", lambda: self.search.grab_focus()),
                 ("Главная", lambda: self.show("home")),
@@ -1598,6 +1633,58 @@ tooltip label { color: @on_surface; }
             write(f"{STATE}/kb", ",".join(kb) + "\n")
             spawn("hyprctl reload")
             notify("Раскладки: " + ", ".join(k.upper() for k in kb))
+
+        # ── Дополнения ──
+        def page_addons(self):
+            self.new_page("Дополнения к системе", "То, что нужно некоторым программам и играм")
+            self.put(group(row(G["apps"], "Для программ Windows (.exe)", "Wine, .NET Framework, библиотеки для игр и шрифты ставятся там, отдельно для каждой программы",
+                               B("Открыть", None, (), lambda: spawn(["luna-compat"]))),
+                           row(G["info"], "Как это работает", "Всё из официальных репозиториев Arch. Откроется терминал, пароль вводите вы. "
+                               "Вместе с дополнением обновится и система.")))
+            slots = []
+            for title, items in ADDONS:
+                rows = []
+                for name, sub, pk in items:
+                    hold = Gtk.Box(); r = row(None, name, sub, hold); rows.append(r); slots.append((name, sub, pk, hold, r))
+                self.put(group(*rows), title)
+
+            def act(name, pk, remove=False):
+                self.addons_dirty = True
+                terminal(get_cmd(name, pk, remove=remove), hold=False)
+
+            def fill(missing):
+                missing = set(missing.split()) if isinstance(missing, str) else set()
+                for name, sub, pk, hold, r in slots:
+                    need = [p for p in pk if p in missing]
+                    for c in hold.get_children():
+                        c.destroy()
+                    if need:
+                        hold.pack_start(B("Установить", None, ("pill",), lambda n=name, q=need: act(n, q)), False, False, 0)
+                    else:
+                        hold.set_spacing(8)
+                        hold.pack_start(L("✓ есть", ("muted",)), False, False, 0)
+                        hold.pack_start(B(None, G["trash"], (), lambda n=name, q=pk: act(n, q, True), "Удалить"), False, False, 0)
+                    hold.show_all()
+
+            def check():
+                bg(lambda: sh(["pacman", "-T"] + sorted({p for s in slots for p in s[2]}), 20), fill)
+            self.addons_check, self.addons_dirty = check, False
+            check()
+
+            def sizes(out):
+                have = {}
+                for block in (out or "").split("\n\n") if isinstance(out, str) else []:
+                    f = dict(x.split(":", 1) for x in block.splitlines() if ":" in x and not x.startswith(" "))
+                    f = {k.strip(): v.strip() for k, v in f.items()}
+                    v, _, unit = f.get("Installed Size", "").partition(" ")
+                    k = {"B": 0, "KiB": 1, "MiB": 2, "GiB": 3}.get(unit)
+                    if k is not None and f.get("Name"):
+                        have[f["Name"]] = float(v) * 1024 ** k
+                for name, sub, pk, hold, r in slots:
+                    n = sum(have.get(p, 0) for p in pk)
+                    if n > 1 << 20:
+                        r.sub.set_text(f"{sub} · {size_text(int(n))}")
+            bg(lambda: sh("LC_ALL=C pacman -Si " + " ".join(sorted({p for s in slots for p in s[2]})) + " 2>/dev/null", 20), sizes)
 
         # ── Драйверы ──
         def page_drivers(self):
