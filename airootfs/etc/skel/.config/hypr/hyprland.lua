@@ -124,6 +124,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("awww-daemon")
     hl.exec_cmd("waybar")
     hl.exec_cmd("sh -c 'exec luna-shell daemon 2>>\"$XDG_RUNTIME_DIR/luna-shell.log\"'")
+    hl.exec_cmd("luna-desktop")                 -- icons and the menu on the desktop
     hl.exec_cmd("mako")
     hl.exec_cmd("luna idle start")              -- idle lock must be on from the start
     hl.exec_cmd("systemctl --user start hyprpolkitagent")
@@ -222,7 +223,7 @@ hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" }, 
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true, ignore_alpha = 0.3 })
 -- notification island drops in from the top edge
 hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide top" })
-hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start|desks)$" }, blur = true })
+hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start|desks)$" }, blur = true, ignore_alpha = 0.02 })
 -- left panel and desktops slider (right) slide on their own: just fade the backdrop
 hl.layer_rule({ name = "luna-slide-panels",  match = { namespace = "^luna-(sidebar|cc|desks)$" }, animation = "fade" })
 
@@ -236,6 +237,10 @@ hl.window_rule({
     match = { class = "^(pavucontrol|org.pulseaudio.pavucontrol)$" },
     float = true,
 })
+-- small questions stay small: installing a program, opening an .exe
+hl.window_rule({ name = "luna-float-app",    match = { class = "^luna-app$" }, float = true, center = true })
+hl.window_rule({ name = "luna-float-compat", match = { class = "^luna-compat$", title = "^(Программа Windows|Нужен Wine|Создать ярлыки|Настройки программы|Файл не найден|Программа завершилась.*)$" },
+                 float = true, center = true })
 
 -- ── Keys ─────────────────────────────────────
 local mod = "SUPER"

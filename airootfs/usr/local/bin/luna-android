@@ -246,12 +246,7 @@ def gui(argv):
             sys.path.insert(0, _p)
             break
     import lunaui
-    try:
-        colors = open(CFG + "/waybar/colors.css", "rb").read()
-    except OSError:
-        colors = b""
-    css = (b"@define-color surface #0F1417; @define-color surface_container #1B2023; @define-color primary #90DCFF;"
-           b"@define-color on_primary #003546; @define-color error #FFB4AB;" + colors + b"""
+    lunaui.theme(b"""
     window.luna-android, dialog.luna-android { background: @surface; }
     .la-card { background: @surface_container; border-radius: 20px; padding: 16px 18px; }
     .la-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
@@ -262,12 +257,6 @@ def gui(argv):
                         background-image: none; border: none; box-shadow: none; font-weight: 700; }
     button.la-flat { border-radius: 18px; padding: 6px 14px; }
     """)
-    prov = Gtk.CssProvider()
-    try:
-        prov.load_from_data(css)
-    except GLib.Error as e:
-        print("css:", e, file=sys.stderr)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     def label(text, cls=(), markup=False):
         l = Gtk.Label(xalign=0)
@@ -387,7 +376,7 @@ def gui(argv):
             lunaui.titlebar(self.win, "Android", icon="android", sub="Waydroid",
                             menu=[("Обновить", self.refresh), None, ("Закрыть", Gtk.main_quit)])
             self.win.connect("destroy", Gtk.main_quit)
-            sw = Gtk.ScrolledWindow()
+            sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
             self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
             sw.add(self.box)
             self.win.add(sw)
@@ -411,7 +400,7 @@ def gui(argv):
             ok(s["installed"], "Waydroid установлен", "Waydroid не установлен")
             ok(s["initialized"], "Образ Android" + (" с Google Play" if s["gapps"] else ""), "Образ Android не загружен")
             ok(s["hw"], "Ускорение GPU (Mesa)", "Программная отрисовка (NVIDIA или виртуальная машина) — медленнее")
-            row = Gtk.Box(spacing=8)
+            row = lunaui.Flow()
             if not s["installed"] or not s["initialized"]:
                 row.pack_start(button(("Скачать Android с Google Play…" if s["installed"] else "Установить с Google Play…"),
                                       lambda: in_terminal(setup_command(True)), True), False, False, 0)
@@ -427,7 +416,7 @@ def gui(argv):
                 c.pack_start(label("Google не пускает в Play Store «несертифицированные» устройства. Один раз "
                                    "зарегистрируйте этот Android: LUNA скопирует его ID и откроет страницу Google, "
                                    "вам останется войти, вставить ID и нажать «Зарегистрировать»."), False, False, 0)
-                row = Gtk.Box(spacing=8)
+                row = lunaui.Flow()
                 row.pack_start(button("Зарегистрировать Play Store…", lambda: in_terminal(gsf_id_command()), True), False, False, 0)
                 c.pack_start(row, False, False, 4)
             c = self.card("Приложения")

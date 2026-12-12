@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Install Linux App
+Name[ru]=Установить программу Linux
+Comment=AppImage, deb, rpm and Flatpak by double-click
+Comment[ru]=AppImage, deb, rpm и Flatpak двойным щелчком
+Exec=luna-app open %f
+Icon=system-software-install
+Terminal=false
+Categories=System;
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/vnd.debian.binary-package;application/x-deb;application/x-debian-package;application/x-rpm;application/x-redhat-package-manager;application/vnd.flatpak.ref;application/vnd.flatpak;application/java-archive;application/x-java-archive;
+NoDisplay=true

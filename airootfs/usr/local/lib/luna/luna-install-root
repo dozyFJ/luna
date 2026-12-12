@@ -322,9 +322,7 @@ if [ -f usr/lib/luna/secureboot/shimx64.efi ]; then
         efibootmgr -q --create --disk "$disk" --part "$part" --label LUNA --loader '\EFI\luna\shimx64.efi' \
             || echo "efibootmgr: could not add the LUNA boot entry"
         if ! mokutil --test-key $sb/MOK.cer 2>/dev/null | grep -q 'already enrolled'; then
-            mokutil --generate-hash=luna > root/luna-mok.hash
-            mokutil --hash-file root/luna-mok.hash --import $sb/MOK.cer || echo "mokutil: could not request key enrollment"
-            rm -f root/luna-mok.hash
+            /usr/local/lib/luna/luna-sbsign --enroll || echo "mokutil: could not request key enrollment"
         fi
     ) || echo "Secure Boot: boot entry or key enrollment incomplete"; fi
 fi

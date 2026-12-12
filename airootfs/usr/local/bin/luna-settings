@@ -942,9 +942,9 @@ tooltip label { color: @on_surface; }
             hb = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, spacing=2)
             hb.pack_start(L(self.me_name, ("big",)), False, False, 0)
             osr = os_release()
-            hb.pack_start(L(f"{socket.gethostname()}  ·  {osr.get('PRETTY_NAME', 'LUNA Linux')}"), False, False, 0)
+            hb.pack_start(L(f"{socket.gethostname()}  ·  {osr.get('PRETTY_NAME', 'LUNA Linux')}", (), 0.0, True), False, False, 0)
             hero.pack_start(hb, True, True, 0)
-            hero.pack_end(B("Переименовать", G["pencil"], ("pill",), self.rename_host), False, False, 0)
+            hero.pack_end(B(None if NARROW[0] else "Переименовать", G["pencil"], ("pill",), self.rename_host), False, False, 0)
             self.put(hero)
             flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12,
                                row_spacing=12, max_children_per_line=3, min_children_per_line=1)
@@ -1796,7 +1796,7 @@ tooltip label { color: @on_surface; }
             hb.pack_start(L(host, ("big",)), False, False, 0)
             hb.pack_start(L(osr.get("PRETTY_NAME", "LUNA Linux")), False, False, 0)
             hero.pack_start(hb, True, True, 0)
-            hero.pack_end(B("Переименовать", G["pencil"], ("pill",), self.rename_host), False, False, 0)
+            hero.pack_end(B(None if NARROW[0] else "Переименовать", G["pencil"], ("pill",), self.rename_host), False, False, 0)
             self.put(hero)
             v = os.statvfs("/")
             hv = ""

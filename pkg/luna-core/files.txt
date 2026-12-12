@@ -4,8 +4,10 @@
 # the package instead. Live-only files (live user, mirror chooser, greetd autologin) stay in airootfs.
 usr/local/bin/luna
 usr/local/bin/luna-android
+usr/local/bin/luna-app
 usr/local/bin/luna-clean
 usr/local/bin/luna-compat
+usr/local/bin/luna-desktop
 usr/local/bin/luna-files
 usr/local/bin/luna-greeter
 usr/local/bin/luna-installer

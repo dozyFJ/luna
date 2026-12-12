@@ -255,6 +255,23 @@ def to_windows_path(a, path):
     return path
 
 
+def lend_drive(a, folder):
+    """Give the installer's folder a drive letter for the time of the installation -> (letter, link).
+    Without one the installer starts from a Unix path, and those that restart themselves as
+    administrator or look for files next to them fail («ShellExecuteEx: File not found»)."""
+    pd = prefix_dir(a)
+    pd = os.path.join(pd, "pfx") if os.path.isdir(os.path.join(pd, "pfx")) else pd
+    dd = os.path.join(pd, "dosdevices")
+    for c in "defghijklmnopqrstuvwxy":
+        p = os.path.join(dd, c + ":")
+        if os.path.islink(p) and os.path.realpath(p) == os.path.realpath(folder):
+            return c.upper(), ""                              # already there, not ours to remove
+        if not os.path.lexists(p) and not os.path.lexists(p + ":"):
+            os.symlink(folder, p)
+            return c.upper(), p
+    return "", ""
+
+
 def env_for(a):
     e = dict(os.environ)
     e.update(WINEDEBUG=e.get("WINEDEBUG", "-all"), WINEDLLOVERRIDES="winemenubuilder.exe=d;mscoree,mshtml=",
@@ -409,11 +426,26 @@ def make_shortcut(a, exe, name, desktop=False):
     return made
 
 
+# what known programs need on top of a plain Wine environment: winetricks verbs
+PROFILES = [
+    (r"fl[ _-]?studio|flstudio", ["corefonts"], "FL Studio: добавлю шрифты Windows, без них интерфейс рисуется криво."),
+]
+GAME_VERBS = ["vcrun2022", "d3dx9", "d3dcompiler_47"]         # what games usually bring their own installers for
+
+
+def profile(info):
+    text = " ".join(str(info.get(k) or "") for k in ("name", "product", "company")).lower()
+    return next(((v, note) for pat, v, note in PROFILES if re.search(pat, text)), ([], ""))
+
+
 HINTS = [
+    (r"IPackageManager|(?i:\.msix|appxbundle|AppInstaller)", "Этот установщик скачивает программу пакетом MSIX из Microsoft Store. "
+     "Wine такие пакеты ставить не умеет, и никакие библиотеки это не исправят. Поищите версию для Linux или обычный установщик .exe/.msi."),
+    (r"Elevation failed", "Установщик не смог перезапустить себя с правами администратора."),
     (r"Library (\S+\.dll) .*not found|could not load .*?(\S+\.dll)", "Не хватает библиотеки {0}. Попробуйте «Winetricks» в настройках программы."),
     (r"(?i)vulkan|vk_error|dxvk.*(fail|error)", "Ошибка Vulkan/DXVK. Выключите DXVK в настройках программы или установите драйвер Vulkan."),
     (r"(?i)mscoree|\.net framework|clr", "Программе нужен .NET. Включите Wine Mono или поставьте dotnet через Winetricks."),
-    (r"(?i)d3d(x9|compiler)_\d+", "Нужен DirectX runtime: Winetricks → d3dx9 / d3dcompiler_47."),
+    (r"(?i)d3d(x9|compiler)_\d+|msvcp\d+|vcruntime\d+", "Игре не хватает библиотек. «Приложения Windows» → «Настройки» программы → «Набор для игр»."),
     (r"(?i)anti.?cheat|easyanticheat|battleye|vanguard", "Античит на уровне ядра в Wine не работает — это ограничение, а не ошибка LUNA."),
     (r"(?i)bad EXE format|not a valid win32|ARM64", "Файл не для x86/x64 — Wine его не запустит."),
 ]
@@ -455,8 +487,12 @@ def cli_check():
 
 def install_command():
     pk = ["wine", "wine-mono", "wine-gecko", "winetricks", "icoutils", "vulkan-icd-loader"] + vulkan_packages()
-    return ("echo 'Установка Wine для программ Windows (около 1 ГБ). Потребуется пароль.'; echo; "
-            "sudo pacman -S --needed " + " ".join(pk) +
+    # what Wine loads only if it is there: secure connections, sound, video inside programs, gamepads.
+    # Only those the repositories really have: one wrong name would stop the whole installation.
+    extra = ("gnutls|alsa-lib|alsa-plugins|libpulse|gst-plugins-(base|good|bad|ugly)|gst-libav|sdl2-compat|"
+             "v4l-utils|libxcomposite|libxinerama|opencl-icd-loader|samba|cups")
+    return ("echo 'Установка Wine для программ Windows (около 1 ГБ) и библиотек для него. Потребуется пароль.'; echo; "
+            "sudo pacman -S --needed " + " ".join(pk) + " $(pacman -Ssq '^(" + extra + ")$' | sort -u)"
             "; echo; echo 'Готово — окно можно закрыть.'; read -r _")
 
 
@@ -464,7 +500,7 @@ def install_command():
 def gui(argv):
     import gi
     gi.require_version("Gtk", "3.0")
-    from gi.repository import Gtk, GLib, Gio, Gdk, GdkPixbuf
+    from gi.repository import Gtk, GLib, Gio, Gdk, GdkPixbuf, Pango
     for _p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
                os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
         if _p and os.path.isfile(os.path.join(_p, "lunaui.py")):
@@ -472,14 +508,7 @@ def gui(argv):
             break
     import lunaui
 
-    try:
-        colors = open(CFG + "/waybar/colors.css", "rb").read()
-    except OSError:
-        colors = b""
-    defaults = (b"@define-color surface #0F1417; @define-color surface_container #1B2023; "
-                b"@define-color on_surface #DFE3E7; @define-color primary #90DCFF; "
-                b"@define-color on_primary #003546; @define-color error #FFB4AB;")
-    CSS = defaults + colors + b"""
+    lunaui.theme(b"""
     window.luna-compat, dialog.luna-compat { background: @surface; }
     .lc-card { background: @surface_container; border-radius: 20px; padding: 16px 18px; }
     .lc-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
@@ -492,18 +521,13 @@ def gui(argv):
     button.lc-primary { background: @primary; color: @on_primary; border-radius: 18px; padding: 6px 18px;
                         background-image: none; border: none; box-shadow: none; font-weight: 700; }
     button.lc-flat { border-radius: 18px; padding: 6px 14px; }
-    """
-    prov = Gtk.CssProvider()
-    try:
-        prov.load_from_data(CSS)
-    except GLib.Error as e:
-        print("css:", e, file=sys.stderr)
-    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    """)
 
     def label(text, cls=(), xalign=0, wrap=True, markup=False):
         l = Gtk.Label(xalign=xalign)
         (l.set_markup if markup else l.set_text)(text)
         l.set_line_wrap(wrap)
+        l.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)        # a long name must not hold the window wide
         for c in cls:
             l.get_style_context().add_class(c)
         return l
@@ -537,7 +561,7 @@ def gui(argv):
         box.set_border_width(18)
         box.set_spacing(10)
         box.pack_start(label(text), False, False, 0)
-        row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        row = lunaui.Flow(end=True)
         res = {"v": None}
         for i, (t, val) in enumerate(buttons):
             row.pack_start(button(t, lambda v=val: (res.__setitem__("v", v), d.response(0)), primary=i == len(buttons) - 1),
@@ -710,6 +734,11 @@ def gui(argv):
                     steps.append(("DXVK: DirectX 9/10/11 → Vulkan", ["winetricks", "-q", "--unattended", "dxvk"], 0.6, None))
                 if a.get("vkd3d") and vulkan_status()[0]:
                     steps.append(("VKD3D-Proton: DirectX 12 → Vulkan", ["winetricks", "-q", "--unattended", "vkd3d"], 0.7, None))
+        if fresh and a.get("verbs") and r and r[2] == "wine" and shutil.which("winetricks"):
+            def extras():                                     # no internet: the program itself may still work
+                subprocess.run(["winetricks", "-q", "--unattended"] + a["verbs"], env=env_for(a), timeout=900,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            steps.append(("Дополнения для программы: " + ", ".join(a["verbs"]), extras, 0.75, None))
         steps.append(("Рамки окон как в Windows", lambda: windows_frames(a), 0.8, None))
         return steps
 
@@ -734,7 +763,7 @@ def gui(argv):
             box.pack_start(c, False, False, 0)
         desk = Gtk.CheckButton(label="Ещё и на рабочий стол", active=False)
         box.pack_start(desk, False, False, 8)
-        row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        row = lunaui.Flow(end=True)
         row.pack_start(button("Не нужно", lambda: d.response(1)), False, False, 0)
         row.pack_start(button("Создать", lambda: d.response(0), primary=True), False, False, 0)
         box.pack_start(row, False, False, 6)
@@ -755,11 +784,23 @@ def gui(argv):
         run = Runner(("Установка" if install else "Запуск") + " · " + a["name"], a, parent=parent,
                      on_done=lambda ok, r: done(ok, r))
         steps = prepare_steps(a, fresh)
+        cmd, lent = command_for(a, target, msi), []
+        if cmd[0] == "wine":
+            def lend():
+                letter, link = lend_drive(a, os.path.dirname(target))
+                if letter:
+                    cmd[cmd.index(target)] = letter + ":\\" + os.path.basename(target)
+                if link:
+                    lent.append(link)
+            steps.append(("Папка программы как диск Windows", lend, None, None))
         steps.append(("Установка программы" if install else "Работает программа (окно закроется само)",
-                      command_for(a, target, msi), 1.0, os.path.dirname(target)))
+                      cmd, 1.0, os.path.dirname(target)))
 
         def done(ok, r):
             a.pop("installing", None)
+            for p in lent:
+                if os.path.islink(p):
+                    os.unlink(p)
             save_app(a)
             if install and ok:
                 after_install(a, before, r.win)
@@ -819,6 +860,9 @@ def gui(argv):
         ok_v, vtext, _ = vulkan_status()
         if not ok_v:
             box.pack_start(label("ℹ " + vtext, ("lc-muted",)), False, False, 0)
+        verbs, note = profile(info)
+        if note:
+            box.pack_start(label("ℹ " + note, ("lc-muted",)), False, False, 0)
         # options
         grid = Gtk.Grid(column_spacing=12, row_spacing=6, margin_top=6)
         rs = runners()
@@ -862,7 +906,7 @@ def gui(argv):
             a, fresh = known[0], False
         else:
             a = new_app(info)
-            a.update(runner=runner_id, isolate=isolate, source=path, source_sha256=info["sha256"], bits=info["bits"] or 64)
+            a.update(runner=runner_id, isolate=isolate, source=path, source_sha256=info["sha256"], bits=info["bits"] or 64, verbs=verbs)
             if not install:
                 a["exe"] = path
             fresh = True
@@ -897,12 +941,19 @@ def gui(argv):
         except RuntimeError:
             need_wine(None)
             return 1
+        lent = ""
+        if cmd[0] == "wine" and not os.path.realpath(exe).startswith(os.path.realpath(prefix_dir(a)) + os.sep):
+            letter, lent = lend_drive(a, os.path.dirname(exe))        # a game in its own folder: from a Windows path
+            if letter:
+                cmd[cmd.index(exe)] = letter + ":\\" + os.path.basename(exe)
         with open(os.path.join(LOGS, aid + ".log"), "a") as lf:
             lf.write(f"\n── запуск {time.ctime()}: {exe}\n")
             p = subprocess.Popen(cmd, env=env_for(a), cwd=os.path.dirname(exe), stdout=lf, stderr=lf,
                                  stdin=subprocess.DEVNULL, start_new_session=True)
         t0 = time.time()
         rc = p.wait()
+        if lent and os.path.islink(lent):
+            os.unlink(lent)
         if rc != 0 and time.time() - t0 < 20:
             text = open(os.path.join(LOGS, aid + ".log"), encoding="utf-8", errors="replace").read()[-20000:]
             hints = explain(text)
@@ -919,7 +970,7 @@ def gui(argv):
                                   GLib.filename_to_uri(BASE if os.path.isdir(BASE) else HOME), None)),
                                     None, ("Ограничения совместимости", self.limits), None, ("Закрыть", Gtk.main_quit)])
             self.win.connect("destroy", Gtk.main_quit)
-            sw = Gtk.ScrolledWindow()
+            sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
             self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, border_width=18)
             sw.add(self.box)
             self.win.add(sw)
@@ -946,7 +997,7 @@ def gui(argv):
                                ("значки программ: да" if shutil.which("wrestool") else "значки программ: нет (icoutils)"),
                                ("lc-muted",)), False, False, 0)
             if not wv or not shutil.which("winetricks") or (not ok_v and vulkan_packages()):
-                row = Gtk.Box(spacing=8)
+                row = lunaui.Flow()
                 row.pack_start(button("Установить Wine и драйверы…", lambda: need_wine(self.win), True), False, False, 0)
                 c.pack_start(row, False, False, 4)
             # runners
@@ -956,9 +1007,11 @@ def gui(argv):
                 c.pack_start(label(("🍷 " if r[2] == "wine" else "🎮 ") + r[1] + "   " + r[3], ("lc-muted",)), False, False, 0)
             if not rs:
                 c.pack_start(label("Пока нет ни одной.", ("lc-muted",)), False, False, 0)
-            row = Gtk.Box(spacing=8)
+            row = lunaui.Flow()
             row.pack_start(button("Скачать GE-Proton…", self.get_proton), False, False, 0)
             row.pack_start(button("Открыть программу Windows…", self.pick_file), False, False, 0)
+            if wv:
+                row.pack_start(button("Добавить библиотеки…", lambda: in_terminal(install_command())), False, False, 0)
             c.pack_start(row, False, False, 4)
             # apps
             c = self.card("Программы")
@@ -1025,6 +1078,11 @@ def gui(argv):
             tools.add(button("Настройки Wine", lambda: tool(command_for(a, "winecfg"))))
             if shutil.which("winetricks") and (find_runner(a.get("runner", "")) or ("", "", ""))[2] == "wine":
                 tools.add(button("Winetricks", lambda: tool(["winetricks", "--gui"])))
+                def pack(title, vs):
+                    d.response(1)
+                    Runner(title + " · " + a["name"], a, parent=self.win).run([(title, ["winetricks", "-q", "--unattended"] + vs, 1.0, None)])
+                tools.add(button("Набор для игр", lambda: pack("Набор для игр", GAME_VERBS)))
+                tools.add(button("Шрифты Windows", lambda: pack("Шрифты Windows", ["corefonts"])))
             tools.add(button("Открыть диск C:", lambda: Gio.AppInfo.launch_default_for_uri(GLib.filename_to_uri(drive_c(a)), None)))
             tools.add(button("Ярлык…", lambda: self.shortcut_for(a, d)))
             tools.add(button("Журнал", lambda: Gio.AppInfo.launch_default_for_uri(
@@ -1079,7 +1137,7 @@ def gui(argv):
             desk = Gtk.CheckButton(label="Ещё и на рабочий стол")
             box.pack_start(cb, False, False, 0)
             box.pack_start(desk, False, False, 0)
-            row = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+            row = lunaui.Flow(end=True)
             row.pack_start(button("Отмена", lambda: dlg.response(1)), False, False, 0)
             row.pack_start(button("Создать", lambda: dlg.response(0), True), False, False, 0)
             box.pack_start(row, False, False, 0)

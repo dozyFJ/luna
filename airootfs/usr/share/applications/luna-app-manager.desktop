@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Installed Files Apps
+Name[ru]=Программы из файлов
+Comment=Programs installed from AppImage, deb and rpm files
+Comment[ru]=Программы, поставленные из файлов AppImage, deb и rpm: открыть или удалить
+Exec=luna-app
+Icon=system-software-install
+Terminal=false
+Categories=System;
+Keywords=appimage;deb;rpm;flatpak;установка;удалить;программы;

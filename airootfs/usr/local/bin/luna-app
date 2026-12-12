@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""luna-app — Linux programs by double-click (GTK 3).
+
+  luna-app open FILE      what Files does on double-click: shows what it is, asks, installs
+  luna-app                the programs installed this way, with «Удалить»
+  luna-app run ID [ARGS]  start one (from its shortcut)
+  luna-app remove ID      remove one
+  luna-app info FILE      print what the file is (no GTK, runs nothing)
+
+  .AppImage .deb .rpm     unpacked into ~/.local/share/luna/apps/<id>: no password, the system is not
+                          touched, and the install scripts inside .deb/.rpm are never run
+  .jar                    Java program (Minecraft launchers and others): runs with the Java it needs
+  .pkg.tar.zst            Arch package: pacman -U in a visible terminal, the user types the password
+  .flatpakref .flatpak    flatpak install --user in a visible terminal
+
+Nothing is run or installed before the user presses «Установить».
+"""
+import configparser, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, zipfile
+
+HOME = os.path.expanduser("~")
+DATA = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
+CFG = os.environ.get("XDG_CONFIG_HOME", HOME + "/.config")
+APPS = os.path.join(DATA, "luna", "apps")
+MENU = os.path.join(DATA, "applications")
+KINDS = {"appimage": "AppImage", "deb": "пакет Debian/Ubuntu", "rpm": "пакет Fedora", "arch": "пакет Arch",
+         "flatpakref": "Flatpak", "flatpak": "Flatpak", "jar": "программа Java"}
+NAME = re.compile(r"\.(appimage|deb|rpm|jar|flatpakref|flatpak|pkg\.tar(?:\.(?:zst|xz|gz))?)$", re.I)
+
+
+def slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:40] or "app"
+
+
+def kind_of(path):
+    m = NAME.search(path)
+    k = m.group(1).lower() if m else ""
+    k = "arch" if k.startswith("pkg") else k
+    try:
+        with open(path, "rb") as f:
+            h = f.read(16)
+    except OSError:
+        return ""
+    if h[:4] == b"\x7fELF" and (k == "appimage" or h[8:10] == b"AI"):
+        return "appimage"
+    if h[:8] == b"!<arch>\n":
+        return "deb"
+    if h[:4] == b"\xed\xab\xee\xdb":
+        return "rpm"
+    if k == "jar":
+        return "jar" if h[:2] == b"PK" else ""
+    return k if k in ("arch", "flatpakref", "flatpak") else ""
+
+
+def out(*cmd, **kw):
+    try:
+        return subprocess.run(list(cmd), capture_output=True, timeout=60, **kw).stdout
+    except (OSError, subprocess.SubprocessError):
+        return b""
+
+
+def fields(text, sep):
+    d = {}
+    for line in text.splitlines():
+        k, s, v = line.partition(sep)
+        if s and not line[:1].isspace():
+            d.setdefault(k.strip().lower(), v.strip())
+    return d
+
+
+def elf_machine(path):
+    with open(path, "rb") as f:
+        return {0x3E: "x86_64", 0x03: "i386", 0xB7: "arm64", 0x28: "arm"}.get(struct.unpack("<H", f.read(20)[18:20])[0], "?")
+
+
+# ── Java ──────────────────────────────────────────────────────────
+JVM = "/usr/lib/jvm"
+
+
+def jar_info(path):
+    """-> (main class, Java version it was built for, is it a Minecraft mod)"""
+    try:
+        with zipfile.ZipFile(path) as z:
+            names = set(z.namelist())
+            mod = bool(names & {"fabric.mod.json", "quilt.mod.json", "mcmod.info", "META-INF/mods.toml", "META-INF/neoforge.mods.toml", "plugin.yml"})
+            raw = z.open("META-INF/MANIFEST.MF").read(262144).decode("utf-8", "replace") if "META-INF/MANIFEST.MF" in names else ""
+            man = fields(re.sub(r"\r?\n ", "", raw), ":")          # long lines are folded
+            main, ver = man.get("main-class", ""), 8
+            cls = main.replace(".", "/") + ".class"
+            if cls in names:
+                h = z.open(cls).read(8)
+                if h[:4] == b"\xca\xfe\xba\xbe":
+                    ver = max(struct.unpack(">H", h[6:8])[0] - 44, 8)
+            return main, ver, mod
+    except (OSError, zipfile.BadZipFile, KeyError, RuntimeError, NotImplementedError):
+        return "", 0, False
+
+
+def javas():
+    """Installed Javas: {8: "/usr/lib/jvm/java-8-openjdk/…/java"}"""
+    out = {}
+    for d in sorted(os.listdir(JVM)) if os.path.isdir(JVM) else []:
+        m = re.match(r"(?:java|jdk|jre)-?(\d+)", d)
+        for p in ("bin/java", "jre/bin/java"):
+            f = os.path.join(JVM, d, p)
+            if m and os.access(f, os.X_OK):
+                out.setdefault(int(m.group(1)), f)
+    return out
+
+
+def java_for(ver):
+    """The oldest installed Java that is new enough: old programs break on the newest one."""
+    ok = [v for v in javas() if v >= ver]
+    return javas()[min(ok)] if ok else ""
+
+
+def java_package(ver):
+    return next((f"jre{v}-openjdk" for v in (8, 17, 21) if ver <= v), "jre-openjdk")
+
+
+def java_env(extra=()):
+    return dict(os.environ, _JAVA_AWT_WM_NONREPARENTING="1", **dict(extra))     # else empty windows on a tiling desktop
+
+
+def inspect(path):
+    k = kind_of(path)
+    r = dict(path=path, kind=k, name=re.sub(NAME, "", os.path.basename(path)), version="", arch="", about="",
+             size=os.path.getsize(path) if os.path.exists(path) else 0)
+    if k == "deb":
+        ctl = next((n for n in out("bsdtar", "-tf", path).decode().split() if n.startswith("control.tar")), "")
+        raw = out("bsdtar", "-xOf", path, ctl) if ctl else b""
+        f = {}
+        for n in ("./control", "control"):
+            f = f or fields(out("bsdtar", "-xOf", "-", n, input=raw).decode(errors="replace"), ":")
+        r.update(name=f.get("package", r["name"]), version=f.get("version", ""), arch=f.get("architecture", ""),
+                 about=f.get("description", ""))
+    elif k == "arch":
+        f = fields(out("bsdtar", "-xOf", path, ".PKGINFO").decode(errors="replace"), " = ")
+        r.update(name=f.get("pkgname", r["name"]), version=f.get("pkgver", ""), arch=f.get("arch", ""), about=f.get("pkgdesc", ""))
+    elif k == "appimage":
+        r["arch"] = elf_machine(path)
+    elif k == "jar":
+        r["main"], r["java"], r["mod"] = jar_info(path)
+    elif k == "flatpakref":
+        try:
+            f = fields(open(path, encoding="utf-8", errors="replace").read(65536), "=")
+        except OSError:
+            f = {}
+        r.update(name=f.get("title") or f.get("name") or r["name"], about=f.get("url", ""))
+    return r
+
+
+def wrong_arch(r):
+    me = os.uname().machine
+    ok = {"x86_64": ("x86_64", "amd64", "all", "any", "noarch", "", "i386"), "aarch64": ("arm64", "aarch64", "all", "any", "noarch", "")}
+    return r["arch"] not in ok.get(me, (r["arch"],))
+
+
+# ── unpacking (AppImage, deb, rpm) ────────────────────────────────
+def appimage_offset(path):
+    """Where the squashfs starts: right after the ELF runtime."""
+    with open(path, "rb") as f:
+        h = f.read(64)
+        if h[4] == 2:
+            off, size, num = struct.unpack_from("<Q", h, 40)[0], *struct.unpack_from("<HH", h, 58)
+        else:
+            off, size, num = struct.unpack_from("<I", h, 32)[0], *struct.unpack_from("<HH", h, 46)
+        end = off + size * num
+        f.seek(end)
+        if f.read(4) == b"hsqs":
+            return end
+        f.seek(0); blob = f.read(4 << 20); i = blob.find(b"hsqs", end - 4096 if end > 4096 else 0)
+        return i if i > 0 else -1
+
+
+def unpack(r, dest, log):
+    path, k = r["path"], r["kind"]
+    shutil.rmtree(dest, ignore_errors=True); os.makedirs(dest)
+    if k == "jar":
+        shutil.copy(path, dest + "/app.jar"); return
+    if k == "appimage":
+        off = appimage_offset(path)
+        if off < 0:                              # an unusual AppImage: keep it whole, it runs by itself
+            shutil.copy(path, dest + "/AppRun"); os.chmod(dest + "/AppRun", 0o755); return
+        os.rmdir(dest)
+        cmd = ["unsquashfs", "-no-progress", "-no-xattrs", "-o", str(off), "-d", dest, path]
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        if p.returncode not in (0, 2) or not os.path.isdir(dest):
+            raise RuntimeError("не удалось распаковать AppImage: " + (p.stderr or p.stdout).strip()[-200:])
+    elif k == "deb":
+        data = next((n for n in out("bsdtar", "-tf", path).decode().split() if n.startswith("data.tar")), "")
+        if not data:
+            raise RuntimeError("в пакете нет программы")
+        a = subprocess.Popen(["bsdtar", "-xOf", path, data], stdout=subprocess.PIPE)
+        b = subprocess.run(["bsdtar", "--no-same-owner", "-xf", "-", "-C", dest], stdin=a.stdout, capture_output=True, text=True)
+        a.stdout.close(); a.wait()
+        if b.returncode or a.returncode:
+            raise RuntimeError("не удалось распаковать: " + b.stderr.strip()[-200:])
+    else:
+        b = subprocess.run(["bsdtar", "--no-same-owner", "-xf", path, "-C", dest], capture_output=True, text=True)
+        if b.returncode:
+            raise RuntimeError("не удалось распаковать: " + b.stderr.strip()[-200:])
+    log("распаковано\n")
+
+
+def inside(root, path):
+    """path as the program sees it (/opt/x) -> the real file inside root, following its absolute links."""
+    p = os.path.join(root, path.lstrip("/"))
+    for _ in range(12):
+        if not os.path.islink(p):
+            break
+        t = os.readlink(p)
+        p = os.path.join(root, t.lstrip("/")) if t.startswith("/") else os.path.normpath(os.path.join(os.path.dirname(p), t))
+    real = os.path.realpath(p)
+    return real if real.startswith(os.path.realpath(root) + os.sep) and os.path.isfile(real) else ""
+
+
+def read_desktop(f):
+    c = configparser.RawConfigParser(strict=False, delimiters=("=",), comment_prefixes=("#",), interpolation=None)
+    c.optionxform = str
+    try:
+        c.read(f, encoding="utf-8")
+        return dict(c["Desktop Entry"])
+    except (configparser.Error, KeyError, UnicodeDecodeError):
+        return {}
+
+
+def find_icon(root, name):
+    if not name:
+        return ""
+    best = (-1, "")
+    stem = os.path.splitext(os.path.basename(name))[0] if name.endswith((".png", ".svg")) else os.path.basename(name)
+    for d in ("usr/share/icons", "usr/share/pixmaps", "."):
+        for base, dirs, files in os.walk(os.path.join(root, d)):
+            if d == ".":
+                dirs[:] = []
+            for f in files:
+                s, e = os.path.splitext(f)
+                if s == stem and e in (".png", ".svg"):
+                    m = re.search(r"/(\d+)x\d+/", base + "/")
+                    rank = 1000 if e == ".svg" else min(int(m.group(1)), 512) if m else 64
+                    real = inside(root, os.path.relpath(os.path.join(base, f), root))
+                    if rank > best[0] and real:
+                        best = (rank, real)
+    return best[1]
+
+
+def missing_libs(root, exe):
+    """Shared libraries the program needs and neither it nor the system has."""
+    try:
+        if open(exe, "rb").read(4) != b"\x7fELF":
+            return []
+    except OSError:
+        return []
+    t = subprocess.run(["ldd", exe], capture_output=True, text=True, env=run_env(root)).stdout
+    have = {f for _, _, fs in os.walk(root) for f in fs}
+    return sorted({m for m in re.findall(r"^\s*(\S+) => not found", t, re.M) if m not in have})
+
+
+def packages_for(libs):
+    """Arch packages that hold these libraries (needs pacman's file list: pacman -Fy)."""
+    pk = set()
+    for l in libs:
+        o = out("pacman", "-Fq", "/usr/lib/" + l).decode().split()
+        if o:
+            pk.add(o[0].split("/")[-1])
+    return sorted(pk)
+
+
+def run_env(root):
+    e = dict(os.environ)
+    libs = [os.path.join(root, d) for d in ("usr/lib", "usr/lib64", "usr/lib/x86_64-linux-gnu", "usr/lib/aarch64-linux-gnu", "lib")]
+    libs = [d for d in libs if os.path.isdir(d)]
+    if libs:
+        e["LD_LIBRARY_PATH"] = ":".join(libs + ([e["LD_LIBRARY_PATH"]] if e.get("LD_LIBRARY_PATH") else []))
+    e["XDG_DATA_DIRS"] = os.path.join(root, "usr/share") + ":" + e.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    e["PATH"] = e.get("PATH", "/usr/bin") + ":" + os.path.join(root, "usr/bin")
+    e.setdefault("ELECTRON_OZONE_PLATFORM_HINT", "auto")     # sharp on Wayland instead of blurry XWayland
+    return e
+
+
+def install(r, log):
+    """-> the saved record. Replaces an older copy of the same program."""
+    aid = slug(re.sub(r"(?i)[-_. ]*(v?\d+(\.\d+)+.*|x86_64|amd64|aarch64|arm64|linux|latest)", "", r["name"]) or r["name"])
+    root, new = os.path.join(APPS, aid), os.path.join(APPS, "." + aid + ".new")
+    os.makedirs(APPS, exist_ok=True)
+    need = r["size"] * 4 + (200 << 20)
+    if shutil.disk_usage(APPS).free < need:
+        raise RuntimeError(f"мало места: нужно около {need >> 20} МБ")
+    try:
+        unpack(r, new, log)
+        files = []
+        for d in ("usr/share/applications", "."):
+            p = os.path.join(new, d)
+            files += sorted(os.path.join(p, f) for f in os.listdir(p) if f.endswith(".desktop")) if os.path.isdir(p) else []
+        ds = [(f, read_desktop(f)) for f in files]
+        ds = [x for x in ds if x[1].get("Exec")]
+        main = next((x for x in ds if x[1].get("NoDisplay", "").lower() != "true"), ds[0] if ds else ("", {}))[1]
+        args = []
+        if r["kind"] == "jar":
+            exe = os.path.join(new, "app.jar")
+        elif r["kind"] == "appimage":
+            exe = os.path.join(new, "AppRun")
+            exe = exe if os.path.exists(exe) else ""
+        else:
+            try:
+                words = shlex.split(main.get("Exec", ""))
+            except ValueError:
+                words = []
+            while words and (words[0] == "env" or re.match(r"^\w+=", words[0])):
+                words.pop(0)
+            exe = ""
+            if words:
+                cand = [words[0]] if words[0].startswith("/") else [f"/{d}/{words[0]}" for d in ("usr/bin", "bin", "usr/local/bin", "usr/games")]
+                exe = next((x for x in (inside(new, c) for c in cand) if x), "")
+                args = [w for w in words[1:] if not w.startswith("%")]
+            if not exe and os.path.isdir(new + "/usr/bin"):
+                bins = [inside(new, "/usr/bin/" + b) for b in sorted(os.listdir(new + "/usr/bin"))]
+                exe = next((b for b in bins if b), "")
+        if not exe:
+            raise RuntimeError("внутри нет программы для запуска — возможно, это библиотека или драйвер")
+        if r["kind"] != "jar":
+            os.chmod(os.path.realpath(exe), os.stat(exe).st_mode | 0o111)
+        libs = missing_libs(new, exe)
+        icon = find_icon(new, main.get("Icon", ""))
+        rel = lambda p: os.path.relpath(p, os.path.realpath(new) if p.startswith(os.path.realpath(new)) else new) if p else ""
+        rec = dict(id=aid, name=(main.get("Name[ru]") or main.get("Name") or r["name"]).replace("\n", " "), version=r["version"],
+                   kind=r["kind"], java=r.get("java", 0), exe=rel(exe), args=args, icon=rel(icon), libs=libs, terminal=main.get("Terminal", "").lower() == "true",
+                   wmclass=main.get("StartupWMClass", ""), categories=main.get("Categories", "Utility;"),
+                   comment=main.get("Comment[ru]") or main.get("Comment") or r["about"],
+                   # links the program answers to (signing in through the browser comes back this way)
+                   schemes=[m for m in main.get("MimeType", "").split(";") if re.fullmatch(r"x-scheme-handler/[\w.+-]+", m)
+                            and m.split("/")[1] not in ("http", "https", "file", "mailto")], installed=int(time.time()))
+        with open(os.path.join(new, ".luna-app.json"), "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, indent=1)
+        shutil.rmtree(root, ignore_errors=True); os.rename(new, root)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+    shortcut(rec)
+    log(f"установлено: {rec['name']}\n")
+    return rec
+
+
+def entry_path(aid):
+    return os.path.join(MENU, f"luna-app-{aid}.desktop")
+
+
+def shortcut(rec):
+    os.makedirs(MENU, exist_ok=True)
+    one = lambda s: re.sub(r"[\r\n]+", " ", str(s)).strip()
+    icon = os.path.join(APPS, rec["id"], rec["icon"]) if rec["icon"] else "application-x-executable"
+    t = ["[Desktop Entry]", "Type=Application", "Name=" + one(rec["name"]), "Comment=" + one(rec["comment"])[:150],
+         f"Exec=luna-app run {rec['id']} %U", "Icon=" + icon, "Terminal=" + ("true" if rec["terminal"] else "false"),
+         "Categories=" + one(rec["categories"]), "StartupNotify=true", "X-LUNA-App=" + rec["id"]]
+    if rec["wmclass"]:
+        t.append("StartupWMClass=" + one(rec["wmclass"]))
+    if rec["schemes"]:
+        t.append("MimeType=" + ";".join(rec["schemes"]) + ";")
+    with open(entry_path(rec["id"]), "w", encoding="utf-8") as f:
+        f.write("\n".join(t) + "\n")
+    out("update-desktop-database", MENU)
+    for s in rec["schemes"]:
+        out("xdg-mime", "default", os.path.basename(entry_path(rec["id"])), s)
+
+
+def load(aid):
+    if aid != slug(aid):
+        return None
+    try:
+        with open(os.path.join(APPS, aid, ".luna-app.json"), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def installed():
+    return [r for r in (load(d) for d in sorted(os.listdir(APPS))) if r] if os.path.isdir(APPS) else []
+
+
+def remove(aid):
+    if not load(aid):
+        return 1
+    shutil.rmtree(os.path.join(APPS, aid), ignore_errors=True)
+    if os.path.exists(entry_path(aid)):
+        os.unlink(entry_path(aid))
+    out("update-desktop-database", MENU)
+    return 0
+
+
+def run(aid, args):
+    r = load(aid)
+    if not r:
+        print("нет такой программы:", aid, file=sys.stderr); return 1
+    root = os.path.join(APPS, aid)
+    if r["kind"] == "jar":
+        j, jar = java_for(r["java"]), os.path.join(root, r["exe"])
+        if not j:
+            return gui(jar)                                   # Java is gone: the window offers to install it
+        os.chdir(HOME)
+        os.execve(j, [j, "-jar", jar] + args, java_env())
+    e = run_env(root) if r["kind"] != "appimage" else dict(os.environ, APPDIR=root)
+    e.setdefault("ELECTRON_OZONE_PLATFORM_HINT", "auto")
+    exe = os.path.join(root, r["exe"])
+    os.execve(exe, [exe] + r["args"] + args, e)
+
+
+def terminal_command(r):
+    q = shlex.quote(r["path"])
+    if r["kind"] == "arch":
+        c = f"echo 'Установка пакета {slug(r['name'])}. Потребуется ваш пароль.'; echo; sudo pacman -U {q}"
+    else:
+        c = ("command -v flatpak >/dev/null || { echo 'Сначала нужен Flatpak, потребуется ваш пароль.'; sudo pacman -S --needed flatpak; }; "
+             "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo; "
+             f"flatpak install --user {'--from ' if r['kind'] == 'flatpakref' else ''}{q}")
+    return c + "; echo; echo 'Окно можно закрыть.'; read -r _"
+
+
+# ── GTK ───────────────────────────────────────────────────────────
+def gui(path):
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk, GLib, GdkPixbuf, Pango
+    for p in (os.environ.get("LUNA_LIB", ""), "/usr/local/lib/luna",
+              os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "lib", "luna")):
+        if p and os.path.isfile(os.path.join(p, "lunaui.py")):
+            sys.path.insert(0, p); break
+    import lunaui
+    lunaui.theme(b"""
+    window.luna-app { background: @surface; color: @on_surface; }
+    .ap-big { font-size: 18px; font-weight: 700; }
+    .ap-muted { opacity: 0.7; }
+    .ap-card { background: @surface_container; border-radius: 16px; padding: 10px 14px; }
+    .ap-warn { background: alpha(@error, 0.16); border-radius: 14px; padding: 10px 14px; }
+    button.ap-go { background: @primary; color: @on_primary; border-radius: 18px; padding: 6px 18px;
+                   background-image: none; border: none; box-shadow: none; font-weight: 700; }
+    button.ap-flat { border-radius: 18px; padding: 6px 14px; }
+    """)
+
+    def L(text, *cls):
+        l = Gtk.Label(label=text, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, max_width_chars=52)
+        for c in cls:
+            l.get_style_context().add_class(c)
+        return l
+
+    def B(text, cb, go=False):
+        b = Gtk.Button(label=text); b.get_style_context().add_class("ap-go" if go else "ap-flat")
+        b.connect("clicked", lambda *_: cb()); return b
+
+    def term(cmd):
+        for t in (["kitty", "--title", "LUNA · установка"], ["foot", "-T", "LUNA"]):
+            if shutil.which(t[0]):
+                return subprocess.Popen(t + ["sh", "-c", cmd], start_new_session=True)
+
+    class Win(Gtk.Window):
+        def __init__(self, title, w=460, h=-1):
+            super().__init__(title=title)
+            self.get_style_context().add_class("luna-app")
+            self.auto, self.w = h < 0, w
+            self.set_default_size(w, h); self.set_position(Gtk.WindowPosition.CENTER)
+            lunaui.titlebar(self, title, icon="system-software-install")
+            self.connect("destroy", Gtk.main_quit)
+            sw = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+            self.v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, border_width=18)
+            sw.add(self.v); self.add(sw)
+
+        def page(self, items, buttons):
+            for c in self.v.get_children():
+                self.v.remove(c)
+            for w in items:
+                self.v.pack_start(w, False, False, 0)
+            row = lunaui.Flow(end=True)
+            for b in buttons:
+                row.add(b)
+            self.v.pack_start(row, False, False, 6); self.show_all()
+            if self.auto:                                     # exactly as tall as the text needs
+                self.resize(self.w, self.v.get_preferred_height_for_width(self.w)[1] + 52)
+
+    PRISM = ("echo 'Prism Launcher: свободный лаунчер Minecraft из репозитория Arch. Потребуется ваш пароль.'; echo; "
+             "sudo pacman -S --needed prismlauncher jre21-openjdk; echo; echo 'Окно можно закрыть.'; read -r _")
+
+    def ask_jar(w, r):
+        items = [L(r["name"], "ap-big"), L(f"программа Java · {r['size'] / 1048576:.1f} МБ", "ap-muted")]
+        prism = B("Лаунчер Minecraft…", lambda: (term(PRISM), w.destroy()))
+        if not r["main"]:
+            text = "Это мод или плагин Minecraft, сам по себе он не запускается. Положите файл в папку mods вашей игры: в лаунчере она открывается кнопкой «Моды»." \
+                if r["mod"] else "В этом файле нет программы для запуска: скорее всего, это библиотека для других программ."
+            w.page(items + [L(text, "ap-warn")], ([prism] if r["mod"] else []) + [B("Закрыть", w.destroy, True)]); return w
+        if not java_for(r["java"]):
+            pk = java_package(r["java"])
+
+            def install_java():
+                p = term(f"echo 'Установка Java ({pk}). Потребуется ваш пароль.'; echo; sudo pacman -S --needed {pk}")
+                if p:
+                    GLib.timeout_add(800, lambda: p.poll() is None or (again(), False)[1])
+
+            def again():
+                if java_for(r["java"]):
+                    ask_jar(w, r)
+            w.page(items + [L(f"Для запуска нужна Java {r['java']} или новее, её пока нет. Она ставится из репозитория Arch в окне терминала, пароль вводите вы.")],
+                   [B("Отмена", w.destroy), B("Установить Java", install_java, True)]); return w
+
+        def once():
+            subprocess.Popen([java_for(r["java"]), "-jar", r["path"]], cwd=os.path.dirname(r["path"]), env=java_env(), start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); w.destroy()
+
+        def keep():
+            try:
+                rec = install(r, lambda t: None)
+            except Exception as e:  # noqa: BLE001 — shown to the user
+                w.page([L("Не получилось", "ap-big"), L(str(e))], [B("Закрыть", w.destroy, True)]); return
+            subprocess.Popen([sys.argv[0], "run", rec["id"]], start_new_session=True); w.destroy()
+        items.append(L("Запускайте только файлы с сайтов, которым доверяете: программа получит доступ к вашим файлам.", "ap-warn"))
+        bs = [B("Отмена", w.destroy), B("Добавить в «Пуск»", keep), B("Запустить", once, True)]
+        w.page(items, [bs[0], bs[2]] if r["path"].startswith(APPS) else bs)
+        return w
+
+    def ask(path):
+        r = inspect(path)
+        w = Win("Установка программы")
+        if not r["kind"]:
+            w.page([L(os.path.basename(path), "ap-big"), L("Это не похоже на программу для Linux. Подходят .AppImage, .deb, .rpm, .jar, .pkg.tar.zst и .flatpakref.")],
+                   [B("Закрыть", w.destroy, True)]); return w
+        if r["kind"] == "jar":
+            return ask_jar(w, r)
+        facts = [KINDS[r["kind"]], f"{r['size'] / 1048576:.0f} МБ" if r["size"] > 1 << 20 else "", r["version"]]
+        items = [L(r["name"], "ap-big"), L(" · ".join(x for x in facts if x), "ap-muted")]
+        if r["about"]:
+            items.append(L(r["about"]))
+        if wrong_arch(r):
+            w.page(items + [L(f"Программа собрана для {r['arch']} и на этом компьютере не запустится.", "ap-warn")], [B("Закрыть", w.destroy, True)]); return w
+        home = r["kind"] in ("appimage", "deb", "rpm")
+        items.append(L({True: "Ставится только для вас, пароль не нужен, система не меняется. Обновлять такую программу нужно самому: скачайте новый файл и откройте его так же.",
+                        False: "Установка пройдёт в окне терминала. Пароль вводите вы."}[home], "ap-muted"))
+        items.append(L("Ставьте программы только с сайтов, которым доверяете: программа получит доступ к вашим файлам.", "ap-warn"))
+
+        def go():
+            if not home:
+                term(terminal_command(r)); w.destroy(); return
+            bar = Gtk.ProgressBar(); pulse = GLib.timeout_add(120, lambda: (bar.pulse(), True)[1])
+            w.page([L(r["name"], "ap-big"), L("Устанавливаю…"), bar], [])
+
+            def work():
+                try:
+                    res = (install(r, lambda t: None), "")
+                except Exception as e:  # noqa: BLE001 — shown to the user
+                    res = (None, str(e))
+                GLib.idle_add(done, *res)
+
+            def done(rec, err):
+                GLib.source_remove(pulse)
+                if not rec:
+                    w.page([L("Не получилось", "ap-big"), L(err)], [B("Закрыть", w.destroy, True)]); return
+                its = [L("Готово", "ap-big"), L(f"«{rec['name']}» теперь в меню «Пуск».")]
+                bs = [B("Закрыть", w.destroy)]
+                if rec["libs"]:
+                    its.append(L("Не хватает библиотек: " + ", ".join(rec["libs"]) + ". Без них программа может не запуститься.", "ap-warn"))
+                    libs = " ".join(shlex.quote(x) for x in rec["libs"])
+                    bs.append(B("Доставить…", lambda: term(
+                        "echo 'Ищу пакеты с нужными библиотеками. Потребуется ваш пароль.'; sudo pacman -Fy; p=''; for l in " + libs +
+                        "; do x=$(pacman -Fq /usr/lib/$l | head -n1); [ -n \"$x\" ] && p=\"$p ${x##*/}\" || echo \"не найдено: $l\"; done; "
+                        "[ -n \"$p\" ] && sudo pacman -S --needed $p; echo; echo 'Окно можно закрыть.'; read -r _")))
+                bs.append(B("Открыть", lambda: (subprocess.Popen([sys.argv[0], "run", rec["id"]], start_new_session=True), w.destroy()), True))
+                w.page(its, bs)
+            threading.Thread(target=work, daemon=True).start()
+        w.page(items, [B("Отмена", w.destroy), B("Установить", go, True)])
+        return w
+
+    def manager():
+        w = Win("Установленные программы", 520, 480)
+
+        def fill():
+            rows = []
+            for r in installed():
+                row = Gtk.Box(spacing=12); row.get_style_context().add_class("ap-card")
+                ic = os.path.join(APPS, r["id"], r["icon"]) if r["icon"] else ""
+                try:
+                    img = Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_size(ic, 36, 36))
+                except GLib.Error:
+                    img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DND)
+                t = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                t.pack_start(L(r["name"]), False, False, 0); t.pack_start(L(KINDS[r["kind"]] + " " + r["version"], "ap-muted"), False, False, 0)
+                row.pack_start(img, False, False, 0); row.pack_start(t, True, True, 0)
+
+                def ask_remove(r=r):
+                    w.page([L(f"Удалить «{r['name']}»?", "ap-big"), L("Программа и её ярлык будут удалены. Ваши документы останутся.")],
+                           [B("Отмена", fill), B("Удалить", lambda: (remove(r["id"]), fill()), True)])
+                row.pack_end(B("Удалить", ask_remove), False, False, 0); rows.append(row)
+            w.page(rows or [L("Пока пусто. Откройте в «Файлах» .AppImage, .deb, .rpm, .jar или .flatpakref двойным щелчком.", "ap-muted")],
+                   [B("Лаунчер Minecraft…", lambda: term(PRISM)), B("Закрыть", w.destroy, True)])
+        fill(); return w
+
+    (ask(path) if path else manager()).present()
+    Gtk.main()
+    return 0
+
+
+def main(a):
+    if not a:
+        return gui(None)
+    if a[0] == "open" and len(a) > 1:
+        return gui(os.path.abspath(a[1]))
+    if a[0] == "info" and len(a) > 1:
+        for k, v in inspect(os.path.abspath(a[1])).items():
+            print(f"{k:8} {v}")
+        return 0
+    if a[0] == "run" and len(a) > 1:
+        return run(a[1], a[2:])
+    if a[0] == "remove" and len(a) > 1:
+        return remove(a[1])
+    print(__doc__); return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

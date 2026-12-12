@@ -11,10 +11,9 @@
     // `luna` from Settings › Персонализация › Панель задач
     "include": ["~/.config/luna/waybar-modules.jsonc"],
 
-    // round Start orb (Windows 7 spot, LUNA look)
-    "image#start": {
-        "path": "/usr/share/luna/start-orb.svg",
-        "size": 38,
+    // Start: a pill with tiles and its name
+    "custom/start": {
+        "format": "<span font='Symbols Nerd Font 15' rise='-1500'>󰕮</span>  Пуск",
         "on-click": "luna-shell toggle start",
         "tooltip": false
     },

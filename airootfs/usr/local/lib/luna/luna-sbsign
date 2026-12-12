@@ -3,6 +3,8 @@
 # key (/etc/luna/secureboot, made by the installer, enrolled in MOK) and keep the shim chain on the
 # EFI partition current:  \EFI\luna\shimx64.efi (Microsoft) -> grubx64.efi (systemd-boot) -> kernel.
 # Run by the pacman hook after kernel/systemd updates. Without the key it does nothing.
+#   luna-sbsign --trusted   exit 1 if Secure Boot is on and the firmware does not trust this key yet
+#   luna-sbsign --enroll    ask for the key on the next start (blue screen, password "luna")
 set -u
 D=/etc/luna/secureboot
 KEY=$D/MOK.key CRT=$D/MOK.crt SHIM=/usr/lib/luna/secureboot
@@ -10,6 +12,23 @@ KEY=$D/MOK.key CRT=$D/MOK.crt SHIM=/usr/lib/luna/secureboot
 command -v sbsign >/dev/null || { echo "luna-sbsign: sbsigntools missing" >&2; exit 1; }
 esp=$(bootctl --print-esp-path 2>/dev/null) || esp=/boot
 rc=0
+
+trusted() {
+    mokutil --sb-state 2>/dev/null | grep -qi 'SecureBoot enabled' || return 0
+    mokutil --test-key "$D/MOK.cer" 2>/dev/null | grep -q 'already enrolled'
+}
+enroll() {
+    local h; h=$(mktemp) || return 1
+    # also on the EFI partition: MokManager's "Enroll key from disk" finds it there
+    [ -d "$esp/EFI/luna" ] && install -m644 "$D/MOK.cer" "$esp/EFI/luna/MOK.cer"
+    mokutil --timeout -1 >/dev/null 2>&1      # the blue screen waits instead of vanishing after 10 s
+    mokutil --generate-hash=luna >"$h" && mokutil --hash-file "$h" --import "$D/MOK.cer"
+    local r=$?; rm -f "$h"; return $r
+}
+case ${1:-} in
+    --trusted) trusted; exit ;;
+    --enroll)  enroll; exit ;;
+esac
 
 sign() { # file [output]
     local in=$1 out=${2:-$1}
@@ -28,7 +47,12 @@ sd=/usr/lib/systemd/boot/efi/systemd-bootx64.efi
 if [ -f "$sd" ]; then
     sign "$sd" "$sd.signed"            # bootctl install/update prefer the .signed file
     if [ -f "$sd.signed" ] && [ -d "$esp/EFI" ]; then
-        install -Dm644 "$sd.signed" "$esp/EFI/luna/grubx64.efi"
+        # an untrusted key must not replace a boot loader that still starts
+        if [ ! -f "$esp/EFI/luna/grubx64.efi" ] || trusted; then
+            install -Dm644 "$sd.signed" "$esp/EFI/luna/grubx64.efi"
+        else
+            echo "luna-sbsign: key not enrolled yet, boot loader kept"
+        fi
         [ -f "$esp/EFI/systemd/systemd-bootx64.efi" ] && cp -f "$sd.signed" "$esp/EFI/systemd/systemd-bootx64.efi"
     fi
 fi

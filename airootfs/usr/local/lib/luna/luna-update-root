@@ -29,11 +29,19 @@ main() {
     [[ -d /run/archiso ]] && echo "LUNA_NOTE live: изменения пропадут после перезагрузки" >>"$log"
 
     export LC_ALL=C.UTF-8
-    local rc=0
+    local rc=0 hold=()
+    # Secure Boot on, but this computer's key was never confirmed: a new kernel would not start.
+    # Keep the kernel that works and ask for the key on the next start.
+    local sb=/usr/local/lib/luna/luna-sbsign
+    if [[ -s /etc/luna/secureboot/MOK.key && ! -d /run/archiso ]] && ! "$sb" --trusted; then
+        hold=(--ignore linux-zen,linux-zen-headers)
+        "$sb" --enroll >>"$log" 2>&1
+        echo "LUNA_NOTE ядро пока не обновляется: при следующем запуске на синем экране выберите Enroll MOK → Continue → Yes, пароль luna, затем обновитесь ещё раз" >>"$log"
+    fi
     rm -f /var/lib/pacman/db.lck 2>/dev/null   # stale lock only: a live pacman was ruled out above
     # keyring first: the usual cause of "invalid or corrupted package" on older systems
     pacman -Sy --needed --noconfirm --noprogressbar archlinux-keyring >>"$log" 2>&1 || rc=$?
-    (( rc == 0 )) && { pacman -Su --noconfirm --noprogressbar >>"$log" 2>&1 || rc=$?; }
+    (( rc == 0 )) && { pacman -Su --noconfirm --noprogressbar "${hold[@]}" >>"$log" 2>&1 || rc=$?; }
     sync
 
     if (( rc != 0 )); then

@@ -65,7 +65,7 @@ def alive():
 
 
 def client(args):
-    if args and args[0] in ("reload", "hide") and not alive():
+    if args and args[0] in ("reload", "hide", "dropbar") and not alive():
         return
     if not alive():
         me = os.path.abspath(sys.argv[0])
@@ -189,7 +189,7 @@ window { background-color: transparent; }
 .shadetime { font-size: 30px; font-weight: 300; }
 .card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
         color: @on_surface; border: 1px solid @glass_rim; border-radius: 28px; padding: 18px;
-        box-shadow: inset 0 1px 0 0 @glass_hi, 0 10px 32px alpha(black, 0.30); }
+        box-shadow: inset 0 1px 0 0 @glass_hi, 0 3px 9px alpha(black, 0.28); }   /* the panel's window ends 12 px away */
 .section { background-color: @glass_soft; border-radius: 22px; padding: 12px; }
 label { color: @on_surface; }
 .muted { color: @on_surface_variant; }
@@ -278,6 +278,8 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 .pvclose { padding: 0 7px; min-height: 24px; border-radius: 12px; }
 .pvclose:hover { background-color: alpha(@error, 0.35); }
 .pvname { padding: 2px 10px; }
+.dropbar { background-color: alpha(@primary_container, 0.94); color: @on_primary_container; font-weight: 700; }
+.dropbar.on { background-color: @primary; color: @on_primary; }
 .topapp { background-color: @glass_soft; border-radius: 18px; padding: 14px 4px 12px 4px; }
 .topapp:hover { background-color: alpha(@primary, 0.20); }
 flowboxchild { padding: 0; }
@@ -1261,15 +1263,45 @@ undershoot, overshoot { background: none; }
         # widgets
         def menu_for(self, a, ev):
             m = Gtk.Menu()
-            for text, cb in (("Открыть", lambda *_: self.launch(a)),
-                             ("Открепить" if a.get_id() in self.pins() else "Закрепить в Пуске",
-                              lambda *_: self.toggle_pin(a.get_id()))):
+            i, path = a.get_id(), a.get_filename() if hasattr(a, "get_filename") else None
+            on_bar = subprocess.run(["luna", "bar-pinned", i], stderr=subprocess.DEVNULL).returncode == 0
+            acts = [("Открыть", lambda *_: self.launch(a)),
+                    ("Открепить от Пуска" if i in self.pins() else "Закрепить в Пуске", lambda *_: self.toggle_pin(i)),
+                    ("Открепить от панели задач" if on_bar else "Закрепить на панели задач",
+                     lambda *_: subprocess.Popen(["luna", "bar-unpin" if on_bar else "bar-pin", i]))]
+            if path:
+                acts.append(("Ярлык на рабочий стол", lambda *_: subprocess.Popen(["luna-desktop", "add", path])))
+            for text, cb in acts:
                 it = Gtk.MenuItem(label=text); it.connect("activate", cb); m.append(it)
             m.show_all(); m.attach_to_widget(self.card, None)
             m.popup_at_pointer(ev)
 
+        # a program can be dragged out of the menu: to the desktop, to the taskbar, to a folder in Files
+        def ghost(self, on):
+            """While dragging the menu is see-through and lets the pointer pass; it must stay mapped."""
+            import cairo
+            self.input_shape_combine_region(cairo.Region() if on else None)
+            self.get_child().set_opacity(0 if on else 1)
+            if on:
+                LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+
+        def open_panel(self, hover=False):
+            self.ghost(False); super().open_panel(hover)
+
+        def drag_on(self, *_):
+            dropbar.on(); GLib.idle_add(lambda: (self.ghost(True), False)[1])
+
+        def drag_off(self, *_):
+            dropbar.off(); self.hide(); self.ghost(False)
+
         def hook(self, b, a):
             b.connect("clicked", lambda *_: self.launch(a))
+            path = a.get_filename() if hasattr(a, "get_filename") else None
+            if path:
+                b.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, DRAG_URI, Gdk.DragAction.COPY)
+                b.drag_source_set_icon_gicon(a.get_icon() or Gio.ThemedIcon.new("application-x-executable"))
+                b.connect("drag-begin", self.drag_on); b.connect("drag-end", self.drag_off)
+                b.connect("drag-data-get", lambda w, c, d, i, t: d.set_uris([Gio.File.new_for_path(path).get_uri()]))
             b.connect("button-press-event",
                       lambda w, ev: (self.menu_for(a, ev), True)[1] if ev.button == 3 else False)
             b.set_tooltip_text(a.get_description() or a.get_display_name())
@@ -1962,6 +1994,53 @@ undershoot, overshoot { background: none; }
         def reload(self):
             self.load_accent(); self.da.queue_draw()
 
+    DRAG_URI = [Gtk.TargetEntry.new("text/uri-list", 0, 0)]
+
+    class DropBar(Gtk.Window):
+        """Lies over the taskbar while a program is dragged: drop it there and it is pinned.
+        (Waybar itself cannot take drops.)"""
+        def __init__(self):
+            super().__init__()
+            vis = self.get_screen().get_rgba_visual()
+            if vis:
+                self.set_visual(vis)
+            self.set_app_paintable(True)
+            LS.init_for_window(self); LS.set_namespace(self, "luna-dropbar"); LS.set_layer(self, LS.Layer.OVERLAY)
+            for e in (LS.Edge.LEFT, LS.Edge.RIGHT, LS.Edge.BOTTOM):
+                LS.set_anchor(self, e, True)
+            LS.set_exclusive_zone(self, -1); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            self.lab = L("Отпустите здесь, чтобы закрепить на панели задач", ("dropbar",), 0.5); self.lab.set_size_request(-1, 58)
+            self.add(self.lab); self.timer = 0
+            self.drag_dest_set(Gtk.DestDefaults.MOTION | Gtk.DestDefaults.DROP, DRAG_URI, Gdk.DragAction.COPY)
+            self.connect("drag-motion", lambda *_: self.lab.get_style_context().add_class("on") and False)
+            self.connect("drag-leave", lambda *_: self.lab.get_style_context().remove_class("on"))
+            self.connect("drag-data-received", self.got)
+
+        def got(self, w, ctx, x, y, data, info, t):
+            for u in data.get_uris() or []:
+                p = Gio.File.new_for_uri(u).get_path()
+                if p and p.endswith(".desktop"):
+                    subprocess.Popen(["luna", "bar-pin", p], start_new_session=True)
+            GLib.timeout_add(150, self.off)
+
+        def on(self):
+            mon = focused_monitor()
+            if mon is not None:
+                LS.set_monitor(self, mon)
+            self.show_all()
+            if self.timer:
+                GLib.source_remove(self.timer)
+            self.timer = GLib.timeout_add_seconds(60, self.late)      # never left behind
+
+        def late(self):
+            self.timer = 0; self.hide(); return False
+
+        def off(self):
+            self.hide()
+            if self.timer:
+                GLib.source_remove(self.timer); self.timer = 0
+            return False
+
     class Preview(Gtk.Window):
         """Rest the pointer on an app in the bar: its windows as live thumbnails, like Windows.
         Waybar does not report hovering, so the pointer is asked from Hyprland's socket (5x/s, no processes)."""
@@ -2004,7 +2083,7 @@ undershoot, overshoot { background: none; }
                     mods = f.read()
             except OSError:
                 pass
-            x = 6 + 62 + (54 if '"custom/search"' in mods else 0) + (68 if '"custom/desks"' in mods else 0)
+            x = 6 + 110 + (54 if '"custom/search"' in mods else 0) + (68 if '"custom/desks"' in mods else 0)
             try:
                 with open(f"{RUN}/luna-slots/pages") as f:
                     x += 42 if int(f.read() or 1) > 1 else 0
@@ -2282,6 +2361,7 @@ undershoot, overshoot { background: none; }
 
     panels = {"sidebar": Hub(), "cc": Control(), "start": Start(), "search": Search(), "desks": Desks()}
     preview = Preview() if luna_conf("BAR_PREVIEW", "1") != "0" else None     # keeps its own timer
+    dropbar = DropBar()                      # shown only while a program is dragged
     snapbar = SnapBar()                      # window layouts while dragging; SNAP_BAR=0 turns them off
     TAB_OF = {"calendar": "cal", "cal": "cal", "notif": "notif", "notifications": "notif"}
     island = [None]
@@ -2304,6 +2384,9 @@ undershoot, overshoot { background: none; }
                 isl.progress(int(parts[2]), " ".join(parts[3:])[:60])
             elif what == "osd" and len(parts) >= 4:
                 isl.osd(parts[2], parts[3], len(parts) > 4 and parts[4] == "1")
+            return
+        if op == "dropbar":
+            dropbar.on() if what == "on" else dropbar.off()
             return
         if op == "reload":
             load_css()
@@ -2467,7 +2550,7 @@ if __name__ == "__main__":
         if alive():
             sys.exit(0)
         ui()
-    elif args[0] in ("toggle", "show", "hide", "reload", "island"):
+    elif args[0] in ("toggle", "show", "hide", "reload", "island", "dropbar"):
         client(args)
     elif args[0] in ("vol", "bri"):       # media keys: change it, then show it on the island
         act = args[1] if len(args) > 1 else ""

@@ -26,7 +26,7 @@ headerbar.luna-head:backdrop { background: @surface; }
 headerbar.luna-head .luna-sub { opacity: 0.62; font-size: 12px; margin-left: 8px; }
 headerbar.luna-head .luna-wbtn, headerbar.luna-head .luna-menu {
     min-width: 34px; min-height: 30px; padding: 0;
-    border-radius: 15px; border: none; box-shadow: none;
+    border-radius: 15px; border: none; box-shadow: none; color: @on_surface;
     background: transparent; background-image: none;
     font-family: "Symbols Nerd Font", "Nunito", sans-serif; font-size: 15px;
 }
@@ -49,6 +49,121 @@ popover.luna-snap { background-color: @surface_container_high; border-radius: 18
     background-image: none; background-color: alpha(@on_surface, 0.08); color: @on_surface; }
 .luna-snap-panel .snap-act:hover { background-color: alpha(@primary, 0.18); }
 """
+
+# standard widgets in the palette's accent, whatever the GTK theme thinks
+WIDGETS_CSS = b"""
+window, dialog { color: @on_surface; }
+button.lc-flat, button.la-flat, button.ap-flat { background-color: alpha(@on_surface, 0.09); background-image: none;
+    color: @on_surface; border: none; box-shadow: none; text-shadow: none; }
+button.lc-flat:hover, button.la-flat:hover, button.ap-flat:hover { background-color: alpha(@primary, 0.20); }
+button.lc-primary:hover, button.la-primary:hover, button.ap-go:hover { background-color: mix(@primary, @on_surface, 0.18); }
+switch:checked { background-color: @primary; background-image: none; border-color: @primary; }
+switch:checked slider { background-color: @on_primary; background-image: none; }
+check:checked, radio:checked, check:indeterminate { background-color: @primary; background-image: none;
+    border-color: @primary; color: @on_primary; }
+progressbar > trough { background-color: alpha(@on_surface, 0.14); background-image: none; border: none; }
+progressbar > trough > progress, scale > trough > highlight { background-color: @primary; background-image: none;
+    border-color: @primary; }
+entry:focus, spinbutton:focus { border-color: @primary; box-shadow: inset 0 0 0 1px @primary; }
+selection, entry selection, textview text selection { background-color: @primary; color: @on_primary; }
+button.suggested-action { background-color: @primary; background-image: none; color: @on_primary; }
+*:link, button.link { color: @primary; }
+spinner { color: @primary; }
+"""
+BASE_COLORS = (b"@define-color background #0F1417; @define-color surface #0F1417; @define-color surface_container #1B2023;"
+               b"@define-color surface_container_high #262B2E; @define-color on_surface #DFE3E7; @define-color on_surface_variant #BDC8CF;"
+               b"@define-color primary #90DCFF; @define-color on_primary #003546; @define-color primary_container #004D66;"
+               b"@define-color on_primary_container #C2E8FF; @define-color outline_variant #3F484C; @define-color error #FFB4AB;")
+
+
+def theme(css):
+    """The app's own CSS on top of LUNA's palette. Follows the palette while the app is open."""
+    from gi.repository import Gio
+    path = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "waybar", "colors.css")
+    p = Gtk.CssProvider()
+
+    def load():
+        try:
+            with open(path, "rb") as f:
+                colors = f.read()
+        except OSError:
+            colors = b""
+        for c in (colors, b""):                  # half-written colours: the built-in ones until the next change
+            try:
+                p.load_from_data(BASE_COLORS + c + WIDGETS_CSS + css)
+                break
+            except GLib.Error as e:
+                print("css:", e)
+        return False
+    load()
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+    theme.mon = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE, None)
+    theme.mon.connect("changed", lambda *_: GLib.timeout_add(250, load))
+
+
+class Flow(Gtk.Container):
+    """A row of buttons that goes on to the next line when the window is narrow. Used like a Gtk.Box.
+    (Gtk.FlowBox puts everything in one column unless it fills the width, and then cannot align right.)"""
+    __gtype_name__ = "LunaFlow"
+    GAP = 8
+
+    def __init__(self, end=False, **kw):
+        super().__init__(**kw)
+        self.set_has_window(False)
+        self.kids, self.end = [], end
+
+    def pack_start(self, w, *_):
+        self.add(w)
+
+    def do_add(self, w):
+        self.kids.append(w); w.set_parent(self)
+
+    def do_remove(self, w):
+        if w in self.kids:
+            self.kids.remove(w); w.unparent(); self.queue_resize()
+
+    def do_forall(self, internals, callback, *data):
+        for w in list(getattr(self, "kids", [])):
+            callback(w, *data)
+
+    def do_get_request_mode(self):
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def sizes(self):
+        return [(w, w.get_preferred_width(), w.get_preferred_height()[1]) for w in self.kids if w.get_visible()]
+
+    def lines(self, width):
+        out, x = [[]], 0
+        for w, (mn, nat), h in self.sizes():
+            nat = max(mn, min(nat, width))
+            if out[-1] and x + nat > width:
+                out.append([]); x = 0
+            out[-1].append((w, nat, h)); x += nat + self.GAP
+        return out
+
+    def do_get_preferred_width(self):
+        s = [n for _, n, _ in self.sizes()]
+        return max([m for m, _ in s] or [0]), sum(n for _, n in s) + self.GAP * max(len(s) - 1, 0)
+
+    def do_get_preferred_height_for_width(self, width):
+        ls = self.lines(width)
+        h = sum(max([k[2] for k in l] or [0]) for l in ls) + 6 * (len(ls) - 1)
+        return h, h
+
+    def do_get_preferred_height(self):
+        return self.do_get_preferred_height_for_width(self.do_get_preferred_width()[1])
+
+    def do_size_allocate(self, a):
+        self.set_allocation(a)
+        y = a.y
+        for l in self.lines(a.width):
+            h = max([k[2] for k in l] or [0])
+            x = a.x + (a.width - sum(k[1] for k in l) - self.GAP * (len(l) - 1) if self.end else 0)
+            for w, nat, _ in l:
+                r = Gdk.Rectangle(); r.x, r.y, r.width, r.height = x, y, nat, h
+                w.size_allocate(r); x += nat + self.GAP
+            y += h + 6
+
 
 GLYPH = {"menu": "\U000F01D9", "max": "\U000F05AF", "restore": "\U000F05B2", "close": "\U000F05AD"}
 _css_done = [False]
