@@ -1,5 +1,5 @@
 // LUNA · Waybar — Material 3 bar, edge to edge, Windows 7 order
-// left: Start orb · Search · desktops tile · pinned apps and windows | right: status
+// left: Start · Search · desktops tile | centre: pinned apps and windows, + | right: status
 {
     "layer": "top",
     "position": "bottom",
@@ -41,30 +41,37 @@
                           "on-click": "luna slots prev", "tooltip": true },
     "custom/apps-next": { "exec": "luna slots arrow next", "return-type": "json", "signal": 9, "interval": 5,
                           "on-click": "luna slots next", "tooltip": true },
-    "image#app0": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/0\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app0": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/0\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 0", "on-click-middle": "luna slots middle 0",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app1": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/1\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app1": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/1\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 1", "on-click-middle": "luna slots middle 1",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app2": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/2\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app2": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/2\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 2", "on-click-middle": "luna slots middle 2",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app3": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/3\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app3": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/3\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 3", "on-click-middle": "luna slots middle 3",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app4": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/4\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app4": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/4\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 4", "on-click-middle": "luna slots middle 4",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app5": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/5\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app5": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/5\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 5", "on-click-middle": "luna slots middle 5",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app6": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/6\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app6": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/6\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 6", "on-click-middle": "luna slots middle 6",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
-    "image#app7": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/7\" 2>/dev/null", "signal": 9, "interval": 5, "size": 40,
+    "image#app7": { "tooltip": false, "exec": "cat \"$XDG_RUNTIME_DIR/luna-slots/7\" 2>/dev/null", "signal": 9, "interval": 5, "size": 44,
                     "on-click": "luna slots click 7", "on-click-middle": "luna slots middle 7",
                     "on-scroll-up": "luna slots prev", "on-scroll-down": "luna slots next" },
+
+    // the last tile of the strip: pick a program to keep on the taskbar
+    "custom/add": {
+        "format": "\uf067",
+        "tooltip-format": "Добавить программу на панель",
+        "on-click": "luna-shell pick"
+    },
 
     // far right, like Windows: hide every window of this desktop / bring them back
     "custom/desk": {

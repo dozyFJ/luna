@@ -19,6 +19,16 @@ local function readline(p)
 end
 local lite = readline(home .. "/.config/luna/perf") == "on"
 local k = lite and 0.6 or 1          -- animation time factor
+-- glass (Settings › Персонализация › Стекло): 0 none, 1 light, 2 strong
+local glass = 1
+do
+    local f = io.open(home .. "/.config/luna/luna.conf", "r")
+    if f then
+        for line in f:lines() do glass = tonumber(line:match("^GLASS=([012])%s*$")) or glass end
+        f:close()
+    end
+    if lite then glass = 0 end
+end
 
 local terminal = "kitty -1 --session ~/.config/kitty/luna.session"   -- single instance: new windows open instantly
 local launcher = "fuzzel"
@@ -122,7 +132,7 @@ hl.env("XDG_SESSION_TYPE", "wayland")
 local later = function(sec, cmd) hl.exec_cmd("sh -c 'sleep " .. sec .. "; exec " .. cmd .. "'") end
 hl.on("hyprland.start", function()
     hl.exec_cmd("awww-daemon")
-    hl.exec_cmd("waybar")
+    hl.exec_cmd("luna bar-run")
     hl.exec_cmd("sh -c 'exec luna-shell daemon 2>>\"$XDG_RUNTIME_DIR/luna-shell.log\"'")
     hl.exec_cmd("luna-desktop")                 -- icons and the menu on the desktop
     hl.exec_cmd("mako")
@@ -193,6 +203,22 @@ hl.config({
     },
 })
 
+-- Liquid glass: what is behind is blurred, more colourful, and bends at the edge like in a thick pane.
+-- Apart from the rest and in pcall: a Hyprland without it keeps the plain blur.
+if glass > 0 then
+    pcall(hl.config, { decoration = { blur = {
+        variant = "acrylic",
+        vibrancy = glass == 2 and 0.40 or 0.28,
+        acrylic = {
+            refraction = glass == 2 and 34 or 20,       -- px, how far the edge shifts the picture
+            bulb       = glass == 2 and 34 or 24,       -- px, width of the curved edge
+            clarity    = glass == 2 and 0.45 or 0.22,   -- how much of the sharp picture comes through
+            aberration = glass == 2 and 0.10 or 0.05,   -- coloured fringe
+            tint       = "rgba(ffffff0a)",
+        },
+    } } })
+end
+
 -- ── Motion: Material 3 emphasized curves, short durations ──
 -- speed is in deciseconds: 2.5 = 250 ms
 hl.curve("emphasized",      { type = "bezier", points = { {0.2, 0.0},  {0.0, 1.0}  } })
@@ -221,9 +247,9 @@ hl.layer_rule({ name = "luna-blur-bar",      match = { namespace = "^waybar$" },
 hl.layer_rule({ name = "luna-blur-launcher", match = { namespace = "^launcher$" },      blur = true })
 hl.layer_rule({ name = "luna-blur-nwg",      match = { namespace = "^nwg-.*" },         blur = true })
 hl.layer_rule({ name = "luna-blur-notify",   match = { namespace = "^notifications$" }, blur = true, ignore_alpha = 0.3 })
--- notification island drops in from the top edge
+-- mako's own popup (when the strip of luna-shell is off) drops in from the top edge
 hl.layer_rule({ name = "luna-notify-slide",  match = { namespace = "^notifications$" }, animation = "slide top" })
-hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start|desks)$" }, blur = true, ignore_alpha = 0.02 })
+hl.layer_rule({ name = "luna-blur-shell",    match = { namespace = "^luna-(sidebar|cc|start|desks|preview|island)$" }, blur = true, ignore_alpha = 0.3 })
 -- left panel and desktops slider (right) slide on their own: just fade the backdrop
 hl.layer_rule({ name = "luna-slide-panels",  match = { namespace = "^luna-(sidebar|cc|desks)$" }, animation = "fade" })
 
@@ -239,7 +265,7 @@ hl.window_rule({
 })
 -- small questions stay small: installing a program, opening an .exe
 hl.window_rule({ name = "luna-float-app",    match = { class = "^luna-app$" }, float = true, center = true })
-hl.window_rule({ name = "luna-float-compat", match = { class = "^luna-compat$", title = "^(Программа Windows|Нужен Wine|Создать ярлыки|Настройки программы|Файл не найден|Программа завершилась.*)$" },
+hl.window_rule({ name = "luna-float-compat", match = { class = "^luna-compat$", title = "^(Программа Windows|Нужен Wine|Создать ярлыки|Настройки программы|Файл не найден|Есть версия для Linux|Программа завершилась.*)$" },
                  float = true, center = true })
 
 -- ── Keys ─────────────────────────────────────

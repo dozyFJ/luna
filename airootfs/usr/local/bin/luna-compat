@@ -430,6 +430,22 @@ def make_shortcut(a, exe, name, desktop=False):
 PROFILES = [
     (r"fl[ _-]?studio|flstudio", ["corefonts"], "FL Studio: добавлю шрифты Windows, без них интерфейс рисуется криво."),
 ]
+# Windows programs that cannot work in Wine but exist for Linux: file name -> `luna-app offer KEY`, button, why
+INSTEAD = [
+    (r"^roblox ?player", "roblox", "Roblox для Linux…",
+     "Roblox Player под Wine не работает: его защита от читов не пускает Wine, и библиотеки этого не исправят. "
+     "На Linux в Roblox играют через программу Sober.\n\nRoblox Studio это не касается, он работает отдельно."),
+    (r"^claude([ _-]*(setup|desktop|installer))*([ _-]*(x64|arm64))?( ?\(\d+\))?\.exe$", "claude", "Claude для Linux…",
+     "Этот установщик скачивает пакет для магазина Windows (MSIX). Wine такие ставить не умеет, и библиотеки этого не исправят. "
+     "Но у Claude есть версия для Linux."),
+]
+
+
+def instead(path):
+    name = os.path.basename(path).lower()
+    return next((x[1:] for x in INSTEAD if re.search(x[0], name)), None)
+
+
 GAME_VERBS = ["vcrun2022", "d3dx9", "d3dcompiler_47"]         # what games usually bring their own installers for
 
 
@@ -816,6 +832,16 @@ def gui(argv):
                  (("Отмена", None), ("Установить в терминале", "go"))) == "go":
             in_terminal(install_command())
 
+    def offer_linux(path):
+        """True: the user took the Linux version or gave up; False: go on with Wine."""
+        alt = instead(path)
+        if not alt:
+            return False
+        v = alert(None, "Есть версия для Linux", alt[2], (("Отмена", "no"), ("Всё равно в Wine", "wine"), (alt[1], "linux")))
+        if v == "linux":
+            subprocess.Popen(["luna-app", "offer", alt[0]], start_new_session=True)
+        return v != "wine"
+
     # ── the confirmation dialog for a file ──
     def confirm_open(path):
         info = inspect(path)
@@ -824,6 +850,8 @@ def gui(argv):
             return 1
         if info["kind"] == "exe" and info["arch"] in ("ARM64", "ARM", "Itanium"):
             alert(None, "Неподдерживаемая программа", f"«{info['name']}» собрана для {info['arch']}. Wine на x86 её не запустит.")
+            return 1
+        if offer_linux(path):
             return 1
         known = [a for a in all_apps() if a.get("source_sha256") == info["sha256"]]
         install = info["kind"] == "msi" or bool(info["installer"])
@@ -933,6 +961,8 @@ def gui(argv):
         if exe not in allowed and not os.path.realpath(exe).startswith(os.path.realpath(prefix_dir(a)) + os.sep):
             # a shortcut must not be able to run arbitrary files outside the program's own prefix
             return confirm_open(exe)
+        if offer_linux(exe):
+            return 1
         os.makedirs(LOGS, exist_ok=True)
         try:
             cmd = command_for(a, exe)

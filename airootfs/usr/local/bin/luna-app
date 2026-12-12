@@ -5,6 +5,7 @@
   luna-app                the programs installed this way, with «Удалить»
   luna-app run ID [ARGS]  start one (from its shortcut)
   luna-app remove ID      remove one
+  luna-app offer NAME     the Linux version of a Windows program: roblox (Sober, Flathub), claude (Anthropic's .deb)
   luna-app info FILE      print what the file is (no GTK, runs nothing)
 
   .AppImage .deb .rpm     unpacked into ~/.local/share/luna/apps/<id>: no password, the system is not
@@ -15,7 +16,7 @@
 
 Nothing is run or installed before the user presses «Установить».
 """
-import configparser, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, zipfile
+import configparser, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, threading, time, urllib.request, zipfile
 
 HOME = os.path.expanduser("~")
 DATA = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
@@ -414,8 +415,70 @@ def terminal_command(r):
     return c + "; echo; echo 'Окно можно закрыть.'; read -r _"
 
 
+# ── programs with their own way to Linux ──
+CLAUDE = "https://downloads.claude.ai/claude-desktop/apt/stable/"
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", HOME + "/.cache"), "luna", "download")
+SOBER = "org.vinegarhq.Sober"
+
+
+def version_key(v):
+    return [int(x) for x in re.findall(r"\d+", v)]
+
+
+def claude_latest(base=None):
+    """The newest claude-desktop in Anthropic's own package list."""
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(os.uname().machine, "")
+    if not arch:
+        raise RuntimeError("для этого процессора версии нет")
+    base = base or CLAUDE
+    with urllib.request.urlopen(f"{base}dists/stable/main/binary-{arch}/Packages", timeout=30) as f:
+        text = f.read(32 << 20).decode("utf-8", "replace")
+    ps = [fields(p, ":") for p in text.split("\n\n") if p.strip()]
+    ps = [p for p in ps if p.get("package") == "claude-desktop" and re.fullmatch(r"[\w.+~/-]+\.deb", p.get("filename", ""))
+          and ".." not in p["filename"] and re.fullmatch(r"[0-9a-f]{64}", p.get("sha256", "")) and p.get("size", "").isdigit()]
+    if not ps:
+        raise RuntimeError("список версий пуст")
+    p = max(ps, key=lambda x: version_key(x.get("version", "")))
+    return dict(version=p["version"], url=base + p["filename"], size=int(p["size"]), sha256=p["sha256"])
+
+
+def download(p, progress=lambda x: None, stop=lambda: False):
+    """Fetch p into the cache; the file exists under its name only when size and SHA-256 are right."""
+    os.makedirs(CACHE, exist_ok=True)
+    dest = os.path.join(CACHE, os.path.basename(p["url"])); part = dest + ".part"
+    h, n = hashlib.sha256(), 0
+    try:
+        with urllib.request.urlopen(p["url"], timeout=30) as f, open(part, "wb") as o:
+            while not stop():
+                b = f.read(1 << 18)
+                if not b:
+                    break
+                n += len(b); h.update(b); o.write(b); progress(min(n / p["size"], 1.0))
+                if n > p["size"]:
+                    break
+        if stop():
+            return ""
+        if n != p["size"] or h.hexdigest() != p["sha256"]:
+            raise RuntimeError("файл скачался с ошибкой, попробуйте ещё раз")
+        os.replace(part, dest)
+        return dest
+    finally:
+        if os.path.exists(part):
+            os.unlink(part)
+
+
+def sober_installed():
+    return any(os.path.isdir(os.path.join(d, "app", SOBER)) for d in (DATA + "/flatpak", "/var/lib/flatpak"))
+
+
+def sober_command():
+    return ("command -v flatpak >/dev/null || /usr/local/lib/luna/luna-get --no-wait -t Flatpak flatpak; "
+            "flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo && "
+            f"flatpak install --user flathub {SOBER}; echo; echo 'Окно можно закрыть.'; read -r _")
+
+
 # ── GTK ───────────────────────────────────────────────────────────
-def gui(path):
+def gui(path, offer=None):
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gtk, GLib, GdkPixbuf, Pango
@@ -512,9 +575,75 @@ def gui(path):
         w.page(items, [bs[0], bs[2]] if r["path"].startswith(APPS) else bs)
         return w
 
-    def ask(path):
+    def offer_roblox():
+        w = Win("Roblox")
+
+        def play():
+            subprocess.Popen(["flatpak", "run", SOBER], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); w.destroy()
+
+        def get():
+            p = term(sober_command())
+            if p:
+                w.page([L("Roblox", "ap-big"), L("Установка идёт в окне терминала. Когда закончится, закройте его.")], [])
+                GLib.timeout_add(800, lambda: p.poll() is None or (show(), False)[1])
+
+        def show():
+            if sober_installed():
+                w.page([L("Roblox готов", "ap-big"), L("Sober установлен. При первом запуске он сам скачает Roblox, потом войдите в свой аккаунт."),
+                        L("В «Пуске» он называется Sober и появится после следующего входа в систему.", "ap-muted")],
+                       [B("Закрыть", w.destroy), B("Играть", play, True)]); return
+            w.page([L("Roblox для Linux", "ap-big"), L("Sober · из магазина Flathub", "ap-muted"),
+                    L("Sober запускает мобильную версию Roblox: те же игры, тот же аккаунт. Версия для Windows под Wine не работает из-за защиты от читов."),
+                    L("Sober делает не Roblox, а независимая команда Vinegar, и его код закрыт. Аккаунт вы вводите в нём сами.", "ap-warn"),
+                    L("Установка пройдёт в окне терминала. Пароль нужен, только если в системе ещё нет Flatpak.", "ap-muted")],
+                   [B("Отмена", w.destroy), B("Установить", get, True)])
+        show(); return w
+
+    def offer_claude():
+        w = Win("Claude")
+        state = {"stop": False}
+        w.connect("destroy", lambda *_: state.update(stop=True))
+        have = next((r for r in installed() if r["id"].startswith("claude")), None)
+
+        def fail(e):
+            w.page([L("Не получилось", "ap-big"), L(f"{e}. Проверьте интернет.")], [B("Закрыть", w.destroy), B("Ещё раз", start, True)])
+
+        def background(work, done):
+            def t():
+                try:
+                    res = (done, work())
+                except Exception as e:  # noqa: BLE001 — shown to the user
+                    res = (fail, e)
+                GLib.idle_add(lambda: (None if state["stop"] else res[0](res[1]), False)[1])
+            threading.Thread(target=t, daemon=True).start()
+
+        def start():
+            w.page([L("Claude для Linux", "ap-big"), L("Смотрю последнюю версию…")], [B("Отмена", w.destroy)])
+            background(claude_latest, show)
+
+        def show(p):
+            run_it = B("Открыть", lambda: (subprocess.Popen([sys.argv[0], "run", have["id"]], start_new_session=True), w.destroy()), True) if have else None
+            if have and version_key(have["version"]) >= version_key(p["version"]):
+                w.page([L("Claude уже установлен", "ap-big"), L(f"Версия {have['version']}, новее пока нет.")], [B("Закрыть", w.destroy), run_it]); return
+
+            def get():
+                bar = Gtk.ProgressBar()
+                w.page([L("Claude для Linux", "ap-big"), L("Скачиваю с downloads.claude.ai…"), bar], [B("Отмена", w.destroy)])
+                last = [0.0]
+
+                def progress(x):
+                    if x - last[0] > 0.01 or x >= 1:
+                        last[0] = x; GLib.idle_add(lambda: (None if state["stop"] else bar.set_fraction(x), False)[1])
+                background(lambda: download(p, progress, lambda: state["stop"]), lambda f: ask(f, w))
+            w.page([L("Claude для Linux", "ap-big"), L(f"версия {p['version']} · скачать {p['size'] / 1048576:.0f} МБ", "ap-muted"),
+                    L((f"У вас стоит {have['version']}. " if have else "") + "Файл берётся прямо с сайта Anthropic, целость проверяется. Ставится только для вас, пароль не нужен."),
+                    L("Это бета, и официально она рассчитана на Ubuntu и Debian. В LUNA она может работать не полностью.", "ap-warn")],
+                   [B("Отмена", w.destroy)] + ([run_it] if have else []) + [B("Обновить" if have else "Скачать", get, True)])
+        start(); return w
+
+    def ask(path, w=None):
         r = inspect(path)
-        w = Win("Установка программы")
+        w = w or Win("Установка программы")
         if not r["kind"]:
             w.page([L(os.path.basename(path), "ap-big"), L("Это не похоже на программу для Linux. Подходят .AppImage, .deb, .rpm, .jar, .pkg.tar.zst и .flatpakref.")],
                    [B("Закрыть", w.destroy, True)]); return w
@@ -546,6 +675,8 @@ def gui(path):
 
             def done(rec, err):
                 GLib.source_remove(pulse)
+                if rec and os.path.dirname(path) == CACHE:          # our own download, not the user's file
+                    os.unlink(path)
                 if not rec:
                     w.page([L("Не получилось", "ap-big"), L(err)], [B("Закрыть", w.destroy, True)]); return
                 its = [L("Готово", "ap-big"), L(f"«{rec['name']}» теперь в меню «Пуск».")]
@@ -562,6 +693,8 @@ def gui(path):
             threading.Thread(target=work, daemon=True).start()
         w.page(items, [B("Отмена", w.destroy), B("Установить", go, True)])
         return w
+
+    offers = {"roblox": offer_roblox, "claude": offer_claude}
 
     def manager():
         w = Win("Установленные программы", 520, 480)
@@ -587,7 +720,7 @@ def gui(path):
                    [B("Лаунчер Minecraft…", lambda: term(PRISM)), B("Закрыть", w.destroy, True)])
         fill(); return w
 
-    (ask(path) if path else manager()).present()
+    (offers[offer]() if offer else ask(path) if path else manager()).present()
     Gtk.main()
     return 0
 
@@ -597,6 +730,8 @@ def main(a):
         return gui(None)
     if a[0] == "open" and len(a) > 1:
         return gui(os.path.abspath(a[1]))
+    if a[0] == "offer" and len(a) > 1 and a[1] in ("roblox", "claude"):
+        return gui(None, a[1])
     if a[0] == "info" and len(a) > 1:
         for k, v in inspect(os.path.abspath(a[1])).items():
             print(f"{k:8} {v}")

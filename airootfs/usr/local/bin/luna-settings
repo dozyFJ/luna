@@ -54,7 +54,7 @@ SEARCH = [
     ("system", "Звук", "громкость динамики наушники вывод микрофон ввод"),
     ("system", "Системные звуки", "звук уведомлений запуск"),
     ("system", "Не беспокоить", "уведомления тишина dnd"),
-    ("system", "Остров", "остров уведомления пилюля"),
+    ("system", "Полоска уведомлений", "остров уведомления полоска пилюля сверху"),
     ("system", "Режим питания", "энергосбережение производительность батарея"),
     ("system", "Быстрый режим", "анимации размытие тени производительность"),
     ("system", "Переключение столов у края", "рабочие столы край мышь"),
@@ -77,6 +77,7 @@ SEARCH = [
     ("time", "Язык системы", "русский английский украинский локаль"),
     ("time", "Раскладки клавиатуры", "клавиатура язык ввода eng рус"),
     ("addons", "Дополнения к системе", "java джава minecraft майнкрафт net дотнет библиотеки кодеки шрифты mono flatpak скачать компоненты rar архив"),
+    ("personal", "Стекло", "прозрачность размытие эффекты жидкое матовое liquid glass блюр"),
     ("drivers", "Драйверы", "видеокарта nvidia amd intel wi-fi звук принтер отпечаток bluetooth прошивка bios микрокод"),
     ("updates", "Обновления", "pacman обновить пакеты github версия luna перезагрузка"),
     ("updates", "Восстановление", "среда восстановления откат загрузка пароль сброс особые варианты загрузки"),
@@ -1096,7 +1097,7 @@ tooltip label { color: @on_surface; }
             self.put(group(
                 row(G["bell"], "Не беспокоить", "Уведомления приходят тихо и не всплывают",
                     switch(dnd, lambda on: spawn("makoctl mode " + ("-a" if on else "-r") + " do-not-disturb"))),
-                row(G["island"], "Остров", "Пилюля сверху: уведомления, громкость, копирование. В покое скрыта",
+                row(G["island"], "Полоска уведомлений", "Сверху во всю ширину: уведомления, громкость, копирование. В покое скрыта",
                     switch(conf_get("ISLAND", "1") != "0", self.set_island)),
             ), "Уведомления")
             # power
@@ -1436,6 +1437,12 @@ tooltip label { color: @on_surface; }
                     seg([("crop", "Заполнить"), ("fit", "Вписать")], conf_get("WALL_FIT", "crop"),
                         lambda v: (conf_set("WALL_FIT", v), spawn("luna theme apply")))),
             ), "Обои")
+            fast = read(f"{STATE}/perf") == "on"
+            self.put(group(
+                row(G["leaf"], "Стекло", "Сейчас включён «Быстрый режим», в нём стекла нет: «Система» → «Питание»" if fast else
+                    "Панели и окна LUNA просвечивают, края преломляют картинку. Чем сильнее, тем больше работы видеокарте",
+                    seg([("0", "Нет"), ("1", "Лёгкое"), ("2", "Сильное")], "0" if fast else conf_get("GLASS", "1"), self.set_glass)),
+            ), "Эффекты")
             self.put(group(
                 row(G["apps"], "Ярлыков на панели", "Закреплённые и открытые приложения; остальные — стрелками ‹ ›",
                     choice([(str(n), str(n)) for n in range(4, 9)], conf_get("APP_SLOTS", "8"),
@@ -1449,6 +1456,10 @@ tooltip label { color: @on_surface; }
                 row(None, "Раскладки при перетаскивании", "Тащишь окно — сверху появляются варианты деления экрана",
                     switch(conf_get("SNAP_BAR", "1") != "0", lambda on: conf_set("SNAP_BAR", int(on)))),
             ), "Панель задач")
+
+        def set_glass(self, v):
+            conf_set("GLASS", v)
+            spawn(["sh", "-c", "luna theme apply; hyprctl reload"])
 
         def pick_wall(self, key):
             d = Gtk.FileChooserDialog(title="Картинка для обоев", transient_for=self, action=Gtk.FileChooserAction.OPEN)
@@ -1639,7 +1650,11 @@ tooltip label { color: @on_surface; }
             self.new_page("Дополнения к системе", "То, что нужно некоторым программам и играм")
             self.put(group(row(G["apps"], "Для программ Windows (.exe)", "Wine, .NET Framework, библиотеки для игр и шрифты ставятся там, отдельно для каждой программы",
                                B("Открыть", None, (), lambda: spawn(["luna-compat"]))),
-                           row(G["info"], "Как это работает", "Всё из официальных репозиториев Arch. Откроется терминал, пароль вводите вы. "
+                           row(G["star"], "Roblox", "Игра идёт через Sober: версия для Windows под Wine не работает",
+                               B("Открыть", None, (), lambda: spawn(["luna-app", "offer", "roblox"]))),
+                           row(G["star"], "Claude", "Версия для Linux, прямо с сайта Anthropic",
+                               B("Открыть", None, (), lambda: spawn(["luna-app", "offer", "claude"]))),
+                           row(G["info"], "Как это работает", "Дополнения ниже — из официальных репозиториев Arch. Откроется терминал, пароль вводите вы. "
                                "Вместе с дополнением обновится и система.")))
             slots = []
             for title, items in ADDONS:

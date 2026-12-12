@@ -187,9 +187,9 @@ window { background-color: transparent; }
 .qsfoot { background-color: @glass_soft; border-radius: 18px; padding: 6px 10px 6px 14px;
           border-top: 1px solid alpha(@on_surface, 0.08); }
 .shadetime { font-size: 30px; font-weight: 300; }
-.card { background-color: @glass; background-image: linear-gradient(to bottom, @glass_top, @glass 45%);
+.card { background-color: @glass; background-image: linear-gradient(165deg, @glass_top, @glass 38%, @glass 72%, @glass_top);
         color: @on_surface; border: 1px solid @glass_rim; border-radius: 28px; padding: 18px;
-        box-shadow: inset 0 1px 0 0 @glass_hi, 0 3px 9px alpha(black, 0.28); }   /* the panel's window ends 12 px away */
+        box-shadow: inset 0 1px 0 0 @glass_hi, inset 1px 0 0 0 @glass_edge, inset 0 0 16px alpha(@glass_edge, 0.35), 0 3px 9px alpha(black, 0.28); }   /* the panel's window ends 12 px away */
 .section { background-color: @glass_soft; border-radius: 22px; padding: 12px; }
 label { color: @on_surface; }
 .muted { color: @on_surface_variant; }
@@ -272,7 +272,7 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 .bento.today label { color: @on_primary; }
 .bentoday { font-size: 46px; font-weight: 300; }
 .bentoicon { font-size: 28px; color: @primary; }
-.preview { background-color: @surface_container; border-radius: 22px; padding: 8px; }
+.preview { background-color: @glass; border: 1px solid @glass_rim; box-shadow: inset 0 1px 0 0 @glass_hi; border-radius: 22px; padding: 8px; }
 .pvcard { border-radius: 16px; } .pvcard > box { padding: 8px; }
 .pvcard.on { background-color: @secondary_container; } .pvcard.on label { color: @on_secondary_container; }
 .pvclose { padding: 0 7px; min-height: 24px; border-radius: 12px; }
@@ -285,6 +285,15 @@ entry.bigsearch image { color: @on_surface_variant; margin-right: 6px; }
 flowboxchild { padding: 0; }
 .letter { font-size: 13px; font-weight: 600; color: @primary; margin: 10px 12px 2px 12px; }
 .startfoot { background-color: @glass_soft; border-radius: 22px; padding: 8px 8px 8px 10px; }
+tooltip, tooltip.background { background-color: @surface_container_high; background-image: none; border-radius: 12px; border: none; }
+tooltip label, tooltip * { color: @on_surface; text-shadow: none; }
+.userbtn { padding: 5px 16px 5px 5px; border-radius: 99px; background-color: alpha(@on_surface, 0.07);
+           border: 1px solid alpha(@on_surface, 0.08); }
+.userbtn:hover { background-color: alpha(@primary, 0.22); }
+.usertile { padding: 12px 6px 10px 6px; border-radius: 20px; background-color: alpha(@on_surface, 0.06); min-width: 104px; }
+.usertile:hover { background-color: alpha(@primary, 0.22); }
+.usertile.me { background-color: @secondary_container; } .usertile.me label { color: @on_secondary_container; }
+.usertile .plus { font-size: 20px; color: @primary; }
 .pill-flat { padding: 4px 14px 4px 4px; border-radius: 22px; }
 .avatar { background-color: @primary_container; color: @on_primary_container; border-radius: 99px;
           min-width: 34px; min-height: 34px; font-weight: 600; font-size: 15px; }
@@ -320,7 +329,7 @@ undershoot, overshoot { background: none; }
                 "@define-color secondary_container #344A52; @define-color on_secondary_container #CFE6F1;"
                 "@define-color outline #879298; @define-color outline_variant #3F484C;"
                 "@define-color glass #1B2023; @define-color glass_top #1B2023; @define-color glass_bar #1B2023;"
-                "@define-color glass_soft #262B2E; @define-color glass_rim rgba(255,255,255,0.16); @define-color glass_hi rgba(255,255,255,0.10);"
+                "@define-color glass_soft #262B2E; @define-color glass_rim rgba(255,255,255,0.16); @define-color glass_hi rgba(255,255,255,0.10); @define-color glass_edge rgba(255,255,255,0);"
                 "@define-color tertiary #CDC0E9; @define-color error #FFB4AB; @define-color secondary #B4CAD3;")
         return base + "\n" + read(path)
 
@@ -1179,10 +1188,19 @@ undershoot, overshoot { background: none; }
             self.prof_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             self.prof_box.get_style_context().add_class("section")
             self.card.pack_start(self.prof_box, False, False, 0)
+            # on a low screen the accounts take the place of the programs, or Start would not fit
+
+            def room(_, accounts):
+                g = self.get_screen().get_height()
+                for w in (nav, self.stack):
+                    w.set_visible(not accounts or g >= 900)
+            self.prof_box.set_no_show_all(True)
+            self.prof_box.connect("show", room, True); self.prof_box.connect("hide", room, False)
             me = Gtk.Box(spacing=10)
             me.pack_start(self.face_widget(os.environ.get("USER", ""), name, 34), False, False, 0)
             me.pack_start(L(name, ("title",)), False, False, 0)
-            foot.pack_start(B(me, ("pill-flat",), self.toggle_profiles, "Профили"), False, False, 0)
+            self.prof_arrow = L("\uf077", ("muted", "small")); me.pack_start(self.prof_arrow, False, False, 2)
+            foot.pack_start(B(me, ("userbtn",), self.toggle_profiles, "Сменить пользователя"), False, False, 0)
             foot.pack_start(Gtk.Box(), True, True, 0)
             foot.pack_start(B(I["gear"], ("iconbtn",), lambda: self.do("luna-settings"), "Настройки"), False, False, 0)
             foot.pack_start(B(I["power"], ("iconbtn",), self.toggle_power, "Питание"), False, False, 0)
@@ -1205,21 +1223,30 @@ undershoot, overshoot { background: none; }
 
         def toggle_profiles(self):
             if self.prof_box.get_visible():
-                self.prof_box.hide(); return
+                self.prof_box.hide(); self.prof_arrow.set_text("\uf077"); return
+            self.prof_arrow.set_text("\uf078")
             self.power_row.hide()
             clear(self.prof_box)
             me = os.environ.get("USER", "")
-            self.prof_box.pack_start(L("Профили", ("muted", "small")), False, False, 2)
-            others = [p for p in profiles() if p["login"] != me]
-            for p in others:
-                r = Gtk.Box(spacing=12)
-                r.pack_start(self.face_widget(p["login"], p["name"], 30), False, False, 0)
-                r.pack_start(L(p["name"]), True, True, 0)
-                r.pack_end(L("Сменить", ("muted", "small")), False, False, 0)
-                self.prof_box.pack_start(B(r, ("approw",), lambda l=p["login"]: self.switch_to(l)), False, False, 0)
-            if not others:
-                self.prof_box.pack_start(L("Других профилей нет. Добавить: «Первая настройка LUNA».",
-                                           ("muted", "small"), 0.0, True), False, False, 2)
+            people = sorted(profiles(), key=lambda p: p["login"] != me)          # you first
+            grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=8, row_spacing=8,
+                               min_children_per_line=3, max_children_per_line=5, halign=Gtk.Align.START)
+
+            def tile(face, name, sub, cb, *cls):
+                bx = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                face.set_halign(Gtk.Align.CENTER); bx.pack_start(face, False, False, 0)
+                n = L(name, ("title",), 0.5); n.set_ellipsize(Pango.EllipsizeMode.END); n.set_max_width_chars(11)
+                bx.pack_start(n, False, False, 0); bx.pack_start(L(sub, ("muted", "small"), 0.5), False, False, 0)
+                grid.add(B(bx, ("usertile",) + cls, cb))
+            for p in people:
+                mine = p["login"] == me
+                tile(self.face_widget(p["login"], p["name"], 44), p["name"], "вы здесь" if mine else "войти",
+                     self.toggle_profiles if mine else lambda l=p["login"]: self.switch_to(l), *(("me",) if mine else ()))
+            plus = L("\uf067", ("plus",), 0.5); plus.set_size_request(44, 44)
+            tile(plus, "Добавить", "новая учётка", lambda: self.do("luna-settings accounts"))
+            self.prof_box.pack_start(grid, False, False, 2)
+            if len(people) > 1:
+                self.prof_box.pack_start(L("При смене ваш сеанс завершится: сохраните открытые файлы.", ("muted", "small"), 0.0, True), False, False, 2)
             acts = Gtk.Box(spacing=8, homogeneous=True)
             for icon, text, cb in ((I["lock"], "Заблокировать", lambda: self.do("hyprlock")),
                                    (I["logout"], "Сменить пользователя", lambda: self.switch_to(""))):
@@ -1227,7 +1254,8 @@ undershoot, overshoot { background: none; }
                 bx.pack_start(L(icon, ("icon",)), False, False, 0); bx.pack_start(L(text, ("small",)), False, False, 0)
                 acts.pack_start(B(bx, ("tile",), cb), True, True, 0)
             self.prof_box.pack_start(acts, False, False, 4)
-            self.prof_box.show_all()
+            for w in self.prof_box.get_children(): w.show_all()
+            self.prof_box.show()
 
         def switch_to(self, login):
             # tell the sign-in screen which profile to preselect, then end this session
@@ -1532,7 +1560,7 @@ undershoot, overshoot { background: none; }
             self.stack.set_visible_child_name("all"); self.mark("all")
 
         def toggle_power(self):
-            self.prof_box.hide()
+            self.prof_box.hide(); self.prof_arrow.set_text("\uf077")
             self.power_row.set_visible(not self.power_row.get_visible())
 
         def matches(self, q):
@@ -1549,6 +1577,8 @@ undershoot, overshoot { background: none; }
             return [a for _, a in sorted(out, key=lambda t: t[0])]
 
         def on_search(self, e):
+            if self.search.get_text() and self.prof_box.get_visible():
+                self.prof_box.hide(); self.prof_arrow.set_text("\uf077")
             q = e.get_text().strip()
             if not q:
                 self.show_home(); return
@@ -1565,8 +1595,19 @@ undershoot, overshoot { background: none; }
             if self.search.get_text().strip() and getattr(self, "results", None):
                 self.launch(self.results[0])
 
+        picking = False
+
+        def set_pick(self, on):
+            self.picking = on
+            self.search.set_placeholder_text("Какую программу добавить на панель задач?" if on else "Поиск приложений")
+            for w in (self.card, self.card.get_parent()):
+                w.set_halign(Gtk.Align.CENTER if on else Gtk.Align.START)
+
         def launch(self, a):
             app_id = a.get_id()
+            if self.picking:
+                self.close_panel()
+                subprocess.Popen(["luna", "bar-pin", app_id], start_new_session=True); return
             rec = [app_id] + [i for i in jload(RECENT, []) if i != app_id]
             jsave(RECENT, rec[:8])
             self.close_panel()
@@ -1590,17 +1631,22 @@ undershoot, overshoot { background: none; }
 
         def refresh(self):
             self.load_apps()
+            self.prof_box.hide()
             clear(self.all_list)
             self.draw_rail()
             self.search.set_text("")
             self.show_home()
             self.draw_home()
+            if self.picking:
+                self.show_apps()
 
         def after_show(self):
-            self.power_row.hide(); self.prof_box.hide()
+            self.power_row.hide(); self.prof_box.hide(); self.prof_arrow.set_text("\uf077")
+            if self.picking:              # again: a page that was never on screen cannot be chosen before
+                self.show_apps()
             self.search.grab_focus()
 
-    # ── Dynamic Island: black pill at the bottom centre, above the taskbar, that morphs for events ──
+    # ── Top strip (class Island): a thin line across the top of the screen, slides in for events ──
     from gi.repository import Pango, PangoCairo
     import cairo
 
@@ -1761,10 +1807,9 @@ undershoot, overshoot { background: none; }
             self.search.grab_focus()
 
     class Island(Gtk.Window):
-        SW, SH = 640, 120                       # surface; only the pill takes input
-        GAP = 8                                 # px between the screen top and the pill
-        # idle = hidden: the pill folds up into the top edge and takes no input
-        SIZES = {"idle": (96, 0), "media": (270, 34), "osd": (310, 44), "notify": (470, 84)}
+        """A thin strip over the whole width of the screen; everything in one line, centred.
+        Hidden until something happens; reserves no space (floats over windows)."""
+        SH = 34
 
         def __init__(self):
             super().__init__()
@@ -1772,17 +1817,18 @@ undershoot, overshoot { background: none; }
             if vis: self.set_visual(vis)
             self.set_app_paintable(True)
             LS.init_for_window(self); LS.set_namespace(self, "luna-island")
-            # top centre, hidden until something happens; reserves no space (floats over windows)
-            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_anchor(self, LS.Edge.TOP, True)
-            LS.set_margin(self, LS.Edge.TOP, self.GAP); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            LS.set_layer(self, LS.Layer.OVERLAY); LS.set_keyboard_mode(self, LS.KeyboardMode.NONE)
+            for e in (LS.Edge.TOP, LS.Edge.LEFT, LS.Edge.RIGHT):
+                LS.set_anchor(self, e, True)
             LS.set_exclusive_zone(self, 0)
-            self.set_size_request(self.SW, self.SH)
+            self.set_size_request(-1, self.SH)
             self.da = Gtk.DrawingArea(); self.add(self.da)
             self.da.connect("draw", self.draw)
             self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
             self.connect("button-press-event", self.click)
             self.mode, self.content, self.until = "idle", None, 0.0
-            self.w, self.h = self.SIZES["idle"]; self.vw = self.vh = 0.0
+            self.h = self.vh = 0.0
+            self.shown = None                       # what is drawn while the strip slides away
             self.queue, self.media, self.media_shown = [], None, None
             self.seen = max([n["id"] for n in notifications(True, True)] or [0])
             self.accent = (0.56, 0.86, 1.0); self.load_accent()
@@ -1793,10 +1839,11 @@ undershoot, overshoot { background: none; }
             self.show_all()
 
         def load_accent(self):
-            """Island colours from the theme palette, like the rest of LUNA: by day a light
-            raised surface with a thin outline (it sits on light wallpapers), at night the
-            theme's raised dark surface. The accent is the theme's primary colour."""
-            cols = dict(re.findall(r"@define-color (\w+) #([0-9A-Fa-f]{6})", read(f"{CFG}/waybar/colors.css")))
+            """The strip is glass like the taskbar: the theme's surface, as dense as a panel."""
+            css = read(f"{CFG}/waybar/colors.css")
+            cols = dict(re.findall(r"@define-color (\w+) #([0-9A-Fa-f]{6})", css))
+            m = re.search(r"@define-color glass rgba\([^)]*,\s*([\d.]+)\)", css)
+            self.alpha = min(1.0, float(m.group(1)) + 0.10) if m else 1.0
             rgb = lambda h: tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
             lum = lambda c: 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
             self.pill_bg, self.fg, self.fg_mute = (0.035, 0.04, 0.047), (1, 1, 1), (0.78, 0.82, 0.86)
@@ -1844,7 +1891,8 @@ undershoot, overshoot { background: none; }
         def next(self):
             if self.queue:
                 n = self.queue.pop(0)
-                self.mode, self.content, self.until = "notify", n, time.monotonic() + 4.2
+                text = n.get("summary", "") + (n.get("body") or "")
+                self.mode, self.content, self.until = "notify", n, time.monotonic() + min(4.2 + len(text) / 40, 7.5)
                 self.content["pix"] = self.icon_for(n)
                 if luna_conf("SOUNDS", "1") == "1":
                     run("luna sound notify")
@@ -1870,10 +1918,10 @@ undershoot, overshoot { background: none; }
                 if ic.startswith("file://"): ic = ic[7:]
                 if ic.startswith("/") and os.path.exists(ic):
                     from gi.repository import GdkPixbuf
-                    return GdkPixbuf.Pixbuf.new_from_file_at_scale(ic, 40, 40, True)
+                    return GdkPixbuf.Pixbuf.new_from_file_at_scale(ic, 20, 20, True)
                 for name in (ic, (n.get("app") or "").lower()):
                     if name and theme.has_icon(name):
-                        return theme.load_icon(name, 40, Gtk.IconLookupFlags.FORCE_SIZE)
+                        return theme.load_icon(name, 20, Gtk.IconLookupFlags.FORCE_SIZE)
             except GLib.Error:
                 pass
             return None
@@ -1886,109 +1934,102 @@ undershoot, overshoot { background: none; }
                 run("playerctl play-pause")
             return True
 
-        # animation: critically-damped spring toward the mode's size
+        # animation: a critically-damped spring, down from the top edge and back
         def frame(self):
             now = time.monotonic()
             if self.mode in ("notify", "osd", "media") and now > self.until:
                 self.next()
-            tw, th = self.SIZES[self.mode]
-            moving = False
-            for a, v in (("w", "vw"), ("h", "vh")):
-                x, t = getattr(self, a), (tw if a == "w" else th)
-                vel = getattr(self, v) * 0.62 + (t - x) * 0.2
-                setattr(self, v, vel); setattr(self, a, x + vel)
-                moving |= abs(t - x) > 0.4 or abs(vel) > 0.05
+            if self.mode != "idle":
+                state = (self.mode, self.media if self.mode == "media" else self.content)
+            else:
+                state = self.shown
+            target = 0 if self.mode == "idle" else self.SH
+            self.vh = self.vh * 0.62 + (target - self.h) * 0.2
+            self.h += self.vh
+            moving = abs(target - self.h) > 0.3 or abs(self.vh) > 0.05
+            if not moving:
+                self.h, self.vh = float(target), 0.0
             self.tick_n += 1
-            mm = time.strftime("%H:%M")
-            # also once at the start: a new surface takes all input, and the hidden island would
+            # also once at the start: a new surface takes all input, and the hidden strip would
             # swallow clicks at the top of the screen until its first message
-            if moving or self.last_rect is None or (self.mode == "media" and self.tick_n % 3 == 0):
+            if moving or state != self.shown or self.last_rect is None or (self.mode == "media" and self.tick_n % 3 == 0):
+                self.shown = state
                 self.da.queue_draw()
-                hidden = self.mode == "idle" and self.h < 6
-                rect = (0, 0, 0, 0) if hidden else (int((self.SW - self.w) / 2), 0, int(self.w) + 1, int(self.h) + 1)
-                if rect != self.last_rect:
-                    gw = self.get_window()
-                    if gw and self.get_mapped() and self.tick_n > 30:
-                        self.last_rect = rect
-                        reg = cairo.Region() if hidden else cairo.Region(cairo.RectangleInt(*rect))
-                        gw.input_shape_combine_region(reg, 0, 0)
+            rect = (0, 0, 0, 0) if self.mode == "idle" else (0, 0, self.get_allocated_width(), self.SH)
+            if rect != self.last_rect:
+                gw = self.get_window()
+                if gw and self.get_mapped() and self.tick_n > 30:
+                    self.last_rect = rect
+                    gw.input_shape_combine_region(cairo.Region(cairo.RectangleInt(*rect)) if rect[2] else cairo.Region(), 0, 0)
             return True
 
-        def text(self, cr, s, x, y, w, size, weight=400, rgba=(1, 1, 1, 1), center=False):
+        def line(self, cr, parts, W, pix=None, extra=0):
+            """One line of parts (text, weight, colour) centred in W, with an icon and `extra` px of room after it.
+            -> x where that room starts."""
             lay = PangoCairo.create_layout(cr)
-            fd = Pango.FontDescription(f"Nunito, Symbols Nerd Font {size}"); fd.set_weight(weight)
-            lay.set_font_description(fd); lay.set_text(s, -1)
-            lay.set_width(int(w * Pango.SCALE)); lay.set_ellipsize(Pango.EllipsizeMode.END)
-            if center: lay.set_alignment(Pango.Alignment.CENTER)
-            cr.set_source_rgba(*rgba); cr.move_to(x, y); PangoCairo.show_layout(cr, lay)
-            return lay.get_pixel_size()[1]
+            fd = Pango.FontDescription("Nunito, Symbols Nerd Font 10.5"); lay.set_font_description(fd)
+            hexc = lambda c: "#%02x%02x%02x" % tuple(round(max(0, min(1, v)) * 255) for v in c)
+            lay.set_markup("".join(f'<span weight="{w}" foreground="{hexc(c)}">{GLib.markup_escape_text(s)}</span>' for s, w, c in parts), -1)
+            icon = 28 if pix else 0
+            room = W - 48 - icon - extra
+            tw, th = lay.get_pixel_size()
+            if tw > room:
+                lay.set_width(int(room * Pango.SCALE)); lay.set_ellipsize(Pango.EllipsizeMode.END); tw = room
+            x = (W - tw - icon - extra) / 2
+            if pix:
+                Gdk.cairo_set_source_pixbuf(cr, pix, x + (20 - pix.get_width()) / 2, (self.SH - pix.get_height()) / 2); cr.paint()
+            cr.set_source_rgba(*self.fg, 1); cr.move_to(x + icon, (self.SH - th) / 2); PangoCairo.show_layout(cr, lay)
+            return x + icon + tw
+
+        def bar(self, cr, x, w, frac):
+            y = self.SH / 2
+            cr.set_line_width(6); cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_source_rgba(*self.fg, .16); cr.move_to(x + 3, y); cr.line_to(x + w - 3, y); cr.stroke()
+            if frac > 0:
+                cr.set_source_rgba(*self.accent, 1); cr.move_to(x + 3, y); cr.line_to(x + 3 + (w - 6) * min(1, frac), y); cr.stroke()
 
         def draw(self, w, cr):
-            if self.h < 1.5:
-                cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
-                return False
-            self.draw_pill(cr)
-            return False
-
-        def draw_pill(self, cr):
             cr.set_operator(cairo.OPERATOR_SOURCE); cr.set_source_rgba(0, 0, 0, 0); cr.paint()
+            if self.h < 0.5 or not self.shown:
+                return False
             cr.set_operator(cairo.OPERATOR_OVER)
-            W, H = self.w, max(0.0, self.h); x0 = (self.SW - W) / 2; r = min(H / 2, 28)
-            cr.new_sub_path()
-            for cx, cy, a0 in ((x0 + W - r, r, -90), (x0 + W - r, H - r, 0), (x0 + r, H - r, 90), (x0 + r, r, 180)):
-                cr.arc(cx, cy, r, math.radians(a0), math.radians(a0 + 90))
-            cr.close_path(); cr.set_source_rgba(*self.pill_bg, 0.97 * min(1.0, H / 14))
-            if self.edge and H > 2:
-                cr.fill_preserve(); cr.set_line_width(1); cr.set_source_rgba(*self.edge, min(1.0, H / 14)); cr.stroke()
-            else:
-                cr.fill()
-            tw, th = self.SIZES[self.mode]
-            a = max(0.0, 1 - (abs(tw - W) + abs(th - H)) / 70)      # content fades in as the pill settles
-            if a <= 0.02: return False
-            ac = self.accent
-            if self.mode == "media":
-                t = time.monotonic()
+            W, H = w.get_allocated_width(), self.SH
+            cr.translate(0, min(self.h, H) - H)                     # the whole strip slides
+            cr.rectangle(0, -H, W, 2 * H); cr.set_source_rgba(*self.pill_bg, self.alpha); cr.fill()
+            cr.rectangle(0, H - 1, W, 1); cr.set_source_rgba(*(self.edge or (1, 1, 1)), .7 if self.edge else .12); cr.fill()
+            mode, c = self.shown
+            fg, mute, ac = self.fg, self.fg_mute, self.accent
+            if mode == "media":
+                title, artist = c or ("", "")
+                x = self.line(cr, [(title, 700, fg)] + ([("   " + artist, 400, mute)] if artist else []), W, extra=34)
+                now = time.monotonic()
                 for i in range(3):
-                    bh = 6 + 8 * (0.5 + 0.5 * math.sin(t * (5 + i * 1.7) + i))
-                    cr.rectangle(x0 + 16 + i * 6, (H - bh) / 2, 3.5, bh)
-                cr.set_source_rgba(*ac, a); cr.fill()
-                title, artist = self.media or ("", "")
-                self.text(cr, f"{title}  ·  {artist}" if artist else title, x0 + 44, (H - 16) / 2, W - 60, 10, 500, (*self.fg, a))
-            elif self.mode == "osd":
-                kind, val, muted = self.content
-                if kind == "prog":                  # label on top, bar below, % on the right
-                    self.text(cr, I["copy"], x0 + 18, (H - 18) / 2, 24, 12, 400, (*ac, a))
-                    self.text(cr, muted or "", x0 + 50, 5, W - 112, 8.5, 600, (*self.fg_mute, a))
-                    bx, bw = x0 + 50, W - 112
-                    cr.rectangle(bx, H - 15, bw, 5); cr.set_source_rgba(*self.fg, .16 * a); cr.fill()
-                    cr.rectangle(bx, H - 15, bw * val / 100, 5); cr.set_source_rgba(*ac, a); cr.fill()
-                    self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (*self.fg, .9 * a))
-                    return False
+                    bh = 6 + 8 * (0.5 + 0.5 * math.sin(now * (5 + i * 1.7) + i))
+                    cr.rectangle(x + 14 + i * 6, (H - bh) / 2, 3.5, bh)
+                cr.set_source_rgba(*ac, 1); cr.fill()
+            elif mode == "osd":
+                kind, val, muted = c
                 if kind == "ws":
-                    self.text(cr, f"Рабочий стол {val}", x0, (H - 18) / 2, W, 11.5, 600, (*self.fg, a), True)
-                    return False
-                glyph = (I["mute"] if muted else I["vol"]) if kind == "vol" else I["sun"]
-                self.text(cr, glyph, x0 + 18, (H - 18) / 2, 24, 12, 400, (*ac, a))
-                bx, bw, by = x0 + 50, W - 112, H / 2 - 3
-                cr.rectangle(bx, by, bw, 6); cr.set_source_rgba(*self.fg, .16 * a); cr.fill()
-                frac = 0 if muted else max(0, min(1, int(val) / 100))
-                cr.rectangle(bx, by, bw * frac, 6); cr.set_source_rgba(*ac, a); cr.fill()
-                self.text(cr, f"{val}%", x0 + W - 54, (H - 16) / 2, 44, 10, 500, (*self.fg, .9 * a))
-            elif self.mode == "notify":
-                n = self.content; ix = x0 + 18
-                pix = n.get("pix")
-                if pix:
-                    cr.save(); cr.arc(ix + 20, H / 2, 20, 0, 2 * math.pi); cr.clip()
-                    Gdk.cairo_set_source_pixbuf(cr, pix, ix, H / 2 - 20); cr.paint_with_alpha(a); cr.restore()
+                    self.line(cr, [(f"Рабочий стол {val}", 700, fg)], W)
+                elif kind == "prog":
+                    x = self.line(cr, [(muted or "", 600, fg), (f"   {val}%", 700, ac)], W, extra=192 if val < 100 else 0)
+                    if val < 100:
+                        self.bar(cr, x + 12, 180, val / 100)
                 else:
-                    cr.arc(ix + 20, H / 2, 20, 0, 2 * math.pi); cr.set_source_rgba(*ac, .25 * a); cr.fill()
-                    self.text(cr, I["bell"], ix, H / 2 - 10, 40, 12, 400, (*ac, a), True)
-                tx, twd = ix + 54, W - 54 - 36
-                app = n.get("app") or ""
-                if app: self.text(cr, app, tx, 13, twd, 8.5, 600, (*ac, .95 * a))
-                self.text(cr, n.get("summary", ""), tx, 29 if app else 20, twd, 11, 600, (*self.fg, a))
-                body = " ".join((n.get("body") or "").split())
-                if body: self.text(cr, body, tx, 50 if app else 44, twd, 9.5, 400, (*self.fg_mute, a))
+                    v = max(0, min(100, int(val)))
+                    glyph = (I["mute"] if muted else I["vol"]) if kind == "vol" else I["sun"]
+                    x = self.line(cr, [(glyph, 400, ac), ("   " + ("без звука" if muted else f"{v}%"), 700, fg)], W, extra=232)
+                    self.bar(cr, x + 12, 220, 0 if muted else v / 100)
+            elif mode == "notify":
+                app, body = c.get("app") or "", " ".join((c.get("body") or "").split())
+                parts = [(app + "   ", 700, ac)] if app and app != c.get("summary") else []
+                parts.append((" ".join(c.get("summary", "").split()), 700, fg))
+                if body:
+                    parts.append(("   " + body, 400, mute))
+                pix = c.get("pix")
+                if not pix:
+                    parts.insert(0, (I["bell"] + "   ", 400, ac))
+                self.line(cr, parts, W, pix)
             return False
 
         def reload(self):
@@ -2075,21 +2116,19 @@ undershoot, overshoot { background: none; }
             except OSError:
                 return ""
 
-        def first_x(self):
-            """Where the first app starts: the bar's modules before it have fixed widths (style.css)."""
-            mods = ""
-            try:
-                with open(os.path.expanduser("~/.config/luna/waybar-modules.jsonc")) as f:
-                    mods = f.read()
-            except OSError:
-                pass
-            x = 6 + 110 + (54 if '"custom/search"' in mods else 0) + (68 if '"custom/desks"' in mods else 0)
+        def first_x(self, width):
+            """Where the first app starts. The strip stands in the middle of the bar: ‹, the apps (44 px each), ›, +
+            (the empty places take no room: style.css)."""
+            pages = 1
             try:
                 with open(f"{RUN}/luna-slots/pages") as f:
-                    x += 42 if int(f.read() or 1) > 1 else 0
+                    pages = int(f.read() or 1)
             except (OSError, ValueError):
                 pass
-            return x
+            n = sum(os.path.exists(f"{RUN}/luna-slots/{i}.item") for i in range(8))
+            full = sum(bool(self.item(i)) for i in range(n))
+            side = 42 if pages > 1 else 0
+            return (width - (2 * side + 44 * full + 44)) // 2 + side
 
         def tick(self):
             m = re.match(r"(-?\d+), *(-?\d+)", self.ask("cursorpos"))
@@ -2100,7 +2139,7 @@ undershoot, overshoot { background: none; }
             mon = disp.get_monitor_at_point(px, py); g = mon.get_geometry()
             x, y, slot = px - g.x, py - g.y, None
             if y >= g.height - self.BAR:
-                n = (x - self.first_x()) // 44
+                n = (x - self.first_x(g.width)) // 44
                 if 0 <= n < 8 and self.item(n):
                     slot = n
             if slot is not None:
@@ -2153,7 +2192,7 @@ undershoot, overshoot { background: none; }
                 self.row.pack_start(L(name, ("pvname",)), False, False, 0)
             self.row.show_all()
             w, h = self.row.get_preferred_size()[1].width, self.row.get_preferred_size()[1].height
-            left = max(12, min(int(self.first_x() + 44 * n + 22 - w / 2), g.width - w - 12))
+            left = max(12, min(int(self.first_x(g.width) + 44 * n + 22 - w / 2), g.width - w - 12))
             LS.set_monitor(self, mon); LS.set_margin(self, LS.Edge.LEFT, left)
             self.rect = (left, g.height - self.BAR - 8 - h, w, h)
             self.resize(1, 1); self.show()
@@ -2376,6 +2415,11 @@ undershoot, overshoot { background: none; }
         if not parts:
             return
         op, what = parts[0], (parts[1] if len(parts) > 1 else "")
+        pick = op == "pick"                       # the taskbar's «+»: Start, where a click pins instead of opening
+        if pick:
+            op, what = "toggle", "start"
+        if what == "start" and not panels["start"].is_open():
+            panels["start"].set_pick(pick)
         if op == "island":
             isl = island[0]
             if not isl: return
@@ -2550,7 +2594,7 @@ if __name__ == "__main__":
         if alive():
             sys.exit(0)
         ui()
-    elif args[0] in ("toggle", "show", "hide", "reload", "island", "dropbar"):
+    elif args[0] in ("toggle", "show", "hide", "reload", "island", "dropbar", "pick"):
         client(args)
     elif args[0] in ("vol", "bri"):       # media keys: change it, then show it on the island
         act = args[1] if len(args) > 1 else ""

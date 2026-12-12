@@ -1,5 +1,5 @@
 /* LUNA · Waybar · Material 3 bar
-   layout: Пуск · Search · desktops | pinned · windows | status · clock */
+   layout: Пуск · Search · desktops | pinned · windows · + | status · clock */
 @import "colors.css";
 
 * {
@@ -15,12 +15,12 @@ window#waybar {
     background: transparent;
     color: @on_surface;
 }
-window#waybar > box {   /* flat: one plain colour, no rim, no shine */
-    background: @surface_container;
+window#waybar > box {   /* glass: the wallpaper shows through, a hair of light along the top */
+    background: @glass_bar;
     border-radius: 0;
     padding: 0 6px;          /* luna-shell's Preview.first_x counts on it */
     border: none;
-    box-shadow: none;
+    box-shadow: inset 0 1px 0 0 @glass_edge;
 }
 
 tooltip {
@@ -28,6 +28,7 @@ tooltip {
     color: @on_surface;
     border-radius: 12px;
 }
+tooltip label { color: @on_surface; text-shadow: none; }
 
 /* shared M3 tile: rounded, soft state layer on hover */
 #image, #custom-search, #custom-desks, #taskbar button,
@@ -100,6 +101,19 @@ tooltip {
     margin: 6px 0;
     border-radius: 14px;
 }
+
+/* + : one more tile of the strip (44 px with its gaps: see Preview.first_x) */
+#custom-add {
+    min-width: 36px;
+    padding: 0;
+    margin: 11px 2px;
+    border-radius: 12px;
+    font-size: 13px;
+    color: @on_surface_variant;
+    background: alpha(@on_surface, 0.07);
+    transition: background-color 150ms ease;
+}
+#custom-add:hover { background: alpha(@primary, 0.30); color: @on_surface; }
 
 /* show desktop: a real button at the very end of the bar (Windows keeps it there too) */
 #custom-desk {

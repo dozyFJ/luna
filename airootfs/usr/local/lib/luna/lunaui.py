@@ -35,6 +35,18 @@ headerbar.luna-head .luna-menu:checked { background: alpha(currentColor, 0.10); 
 headerbar.luna-head .luna-wbtn.close:hover { background: #e5484d; color: #ffffff; }
 """
 
+# LUNA windows are glass: the window itself lets the wallpaper through, what you read lies on a denser sheet.
+# The colours come from the palette (`luna theme`); without them everything stays solid.
+GLASS_BASE = b"""
+@define-color glass_win @surface; @define-color glass_pane @surface_container; @define-color glass_edge rgba(255,255,255,0);
+"""
+GLASS_CSS = b"""
+.luna-glass { background-color: @glass_win; background-image: none; }
+.luna-glass headerbar.luna-head, .luna-glass headerbar.luna-head:backdrop { background: @glass_win; background-image: none;
+    box-shadow: inset 0 1px 0 0 @glass_edge; }
+.luna-glass .content { background-color: @glass_pane; box-shadow: inset 0 1px 0 0 @glass_edge; }
+"""
+
 SNAP_CSS = b"""
 popover.luna-snap { background-color: @surface_container_high; border-radius: 18px; padding: 4px;
     border: 1px solid alpha(@outline_variant, 0.7); box-shadow: none; }
@@ -173,11 +185,11 @@ def _load_css():
     if _css_done[0]:
         return
     p = Gtk.CssProvider()
-    p.load_from_data(CSS)
+    p.load_from_data(GLASS_BASE + CSS)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), p,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
     q = Gtk.CssProvider()                # the layout panel looks the same in every app: above the app's CSS
-    q.load_from_data(SNAP_CSS)
+    q.load_from_data(GLASS_CSS + SNAP_CSS)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), q, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
     _css_done[0] = True
 
@@ -194,6 +206,7 @@ def titlebar(win, title, icon=None, sub=None, menu=None, extra=None, follow_titl
     extra: widgets packed before the menu button. follow_title: show the window title (kept in sync).
     Returns the header (with .set_sub())."""
     _load_css()
+    win.get_style_context().add_class("luna-glass")
     hb = Gtk.HeaderBar(show_close_button=False)
     hb.get_style_context().add_class("luna-head")
     hb.set_custom_title(Gtk.Box())       # the title sits on the left, not centred twice
